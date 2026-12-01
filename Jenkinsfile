@@ -1,6 +1,8 @@
 pipeline {
     agent any
 
+    options { disableConcurrentBuilds() }
+
     triggers {
             pollSCM('H/5 * * * *')
     }
@@ -64,6 +66,45 @@ pipeline {
                         docker login --username AWS --password-stdin "$registry"
                     docker push "$IMAGE"
                 '''
+            }
+        }
+
+        stage('Update dev image tag') {
+            steps {
+                dir('infra-repo') {
+                    git branch: 'main',
+                        credentialsId: 'github-infra-write',
+                        poll: false,
+                        changelog: false,
+                        url: 'https://github.com/Hyundai-Parts-Integrated-ERP/infra.git'
+
+                    withCredentials([gitUsernamePassword(
+                        credentialsId: 'github-infra-write',
+                        gitToolName: 'Default'
+                    )]) {
+                        sh '''
+                            set -eu
+                            tag="${IMAGE##*:}"
+                            file="helm/server-sales/values-dev.yaml"
+                            git ls-files --error-unmatch "$file" > /dev/null
+                            printf 'image:\\n  tag: "%s"\\n' "$tag" > "$file"
+                            git add "$file"
+                            if git diff --cached --quiet; then exit 0; fi
+
+                            git config --local user.name "Jenkins"
+                            git config --local user.email "jenkins@users.noreply.github.com"
+                            git commit -m "chore: Sales 개발 이미지 태그를 $tag 로 갱신"
+                        '''
+
+                        retry(3) {
+                            sh '''
+                                set -eu
+                                git pull --rebase origin main
+                                git push origin HEAD:main
+                            '''
+                        }
+                    }
+                }
             }
         }
     }
