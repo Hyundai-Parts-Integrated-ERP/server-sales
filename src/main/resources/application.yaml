@@ -1,14 +1,19 @@
 spring:
   application:
     name: server-sales
+  jackson:
+    time-zone: Asia/Seoul
   datasource:
     url: ${DB_URL}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD:sales}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     properties:
       hibernate:
         format_sql: true
     open-in-view: false
+
+springdoc:
+  paths-to-exclude: "/internal/**"
