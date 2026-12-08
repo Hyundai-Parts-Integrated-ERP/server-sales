@@ -1,0 +1,79 @@
+package com.allright.serversales.salesorder.domain;
+
+import jakarta.persistence.*;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+@Entity
+@Table(name = "sales_orders")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class SalesOrder {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 20)
+    private String soNumber;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private SalesOrderStatus status;
+
+    @Column(nullable = false, length = 30)
+    private String fromWarehouseCode;
+
+    @Column(nullable = false, length = 30)
+    private String toWarehouseCode;
+
+    @Column(nullable = false)
+    private LocalDate requestedAt;
+
+    @Column(nullable = false)
+    private long totalAmount;
+
+    @Column(length = 200)
+    private String note;
+
+    @Column(nullable = false, length = 100)
+    private String idempotencyKey;
+
+    @Column(nullable = false, length = 64)
+    private String requestHash;
+
+    @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL)
+    private List<SalesOrderLine> lines = new ArrayList<>();
+
+    public static SalesOrder request(String soNumber, String fromWarehouseCode,
+                                     String toWarehouseCode, LocalDate requestedAt,
+                                     String note, String idempotencyKey, String requestHash) {
+        SalesOrder order = new SalesOrder();
+        order.soNumber = soNumber;
+        order.status = SalesOrderStatus.REQUESTED;
+        order.fromWarehouseCode = fromWarehouseCode;
+        order.toWarehouseCode = toWarehouseCode;
+        order.requestedAt = requestedAt;
+        order.totalAmount = 0L;
+        order.note = note;
+        order.idempotencyKey = idempotencyKey;
+        order.requestHash = requestHash;
+        return order;
+    }
+
+    public void addLine(String sku, String nameSnapshot, long unitPriceSnapshot, int quantity) {
+        SalesOrderLine line = SalesOrderLine.of(this, lines.size() + 1, sku, nameSnapshot,
+                unitPriceSnapshot, quantity);
+        lines.add(line);
+        totalAmount += line.amount();
+    }
+
+    public boolean hasSameRequest(String requestHash) {
+        return this.requestHash.equals(requestHash);
+    }
+}
