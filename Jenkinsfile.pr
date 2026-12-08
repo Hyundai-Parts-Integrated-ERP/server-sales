@@ -1,0 +1,45 @@
+pipeline {
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+    }
+
+    stages {
+        stage('Test') {
+            steps {
+                sh '''
+                    set -eu
+                    export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+                    db_id="$(docker run -d --rm \
+                        -e POSTGRES_PASSWORD \
+                        -e POSTGRES_DB=ci_test \
+                        -p 127.0.0.1::5432 \
+                        postgres:17-alpine)"
+                    trap 'docker stop "$db_id" >/dev/null' EXIT
+
+                    for attempt in $(seq 1 60); do
+                        if docker exec "$db_id" pg_isready -q -h 127.0.0.1 -U postgres -d ci_test; then
+                            break
+                        fi
+                        sleep 1
+                    done
+                    docker exec "$db_id" pg_isready -h 127.0.0.1 -U postgres -d ci_test
+
+                    port="$(docker port "$db_id" 5432/tcp | cut -d: -f2)"
+                    export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:$port/ci_test"
+                    export SPRING_DATASOURCE_USERNAME=postgres
+                    export SPRING_DATASOURCE_PASSWORD="$POSTGRES_PASSWORD"
+
+                    sh ./gradlew --no-daemon test
+                '''
+            }
+        }
+
+        stage('Build image') {
+            steps {
+                sh 'docker build -t "server-sales-pr:${CHANGE_ID}-${BUILD_NUMBER}" .'
+            }
+        }
+    }
+}
