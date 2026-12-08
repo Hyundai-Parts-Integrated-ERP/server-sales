@@ -4,8 +4,8 @@ pipeline {
     options { disableConcurrentBuilds() }
 
     triggers {
-            pollSCM('H/5 * * * *')
-    }
+            githubPush()
+        }
 
     environment {
         ECR_URI = '504034151385.dkr.ecr.ap-northeast-2.amazonaws.com/server-sales'
