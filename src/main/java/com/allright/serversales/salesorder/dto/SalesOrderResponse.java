@@ -13,6 +13,16 @@ public record SalesOrderResponse(
         @Schema(description = "SO 상태. 작성 직후는 항상 `REQUESTED`", example = "REQUESTED")
         String status,
 
+        @Schema(description = "긴급도. `NORMAL` 또는 `URGENT`", example = "URGENT")
+        String priority,
+
+        @Schema(description = "요청자 사원번호. 작성 시 `X-Employee-Number` 헤더 값이며, 이 기능 추가 전에 만들어진 발주는 `UNKNOWN`임",
+                example = "BR003")
+        String requestedBy,
+
+        @Schema(description = "도착 희망일. 이 기능 추가 전에 만들어진 발주는 요청일과 같은 값임", example = "2026-12-15")
+        LocalDate desiredDate,
+
         @Schema(description = "출고 창고 코드. 요청 지점의 담당 창고", example = "WH-HQ-001")
         String fromWarehouseCode,
 

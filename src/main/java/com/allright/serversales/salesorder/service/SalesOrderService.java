@@ -8,6 +8,7 @@ import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
@@ -32,7 +33,10 @@ public class SalesOrderService {
     private final Clock clock;
 
     @Transactional
-    public SalesOrderResponse create(Tenancy tenancy, String idempotencyKey, SalesOrderCreateRequest request) {
+    public SalesOrderResponse create(Tenancy tenancy,
+                                     String employeeNumber,
+                                     String idempotencyKey,
+                                     SalesOrderCreateRequest request) {
         // 소속 검사 (Branch만 가능)
         if (!tenancy.isBranch()) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
@@ -46,6 +50,15 @@ public class SalesOrderService {
                 throw new BusinessException(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED);
             }
             return toResponse(found);
+        }
+
+        // 도착 희망일은 오늘부터 60일 후까지만 가능
+        LocalDate today = LocalDate.now(clock);
+        LocalDate desiredDate = request.desiredDate();
+        if (desiredDate.isBefore(today) || desiredDate.isAfter(today.plusDays(60))) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("desiredDate",
+                            "도착 희망일은 오늘부터 60일 후까지 가능합니다.")));
         }
 
         // 지점의 담당 창고 조회
@@ -63,7 +76,9 @@ public class SalesOrderService {
                                     "존재하지 않는 SKU입니다.")))));
         }
 
-        LocalDate today = LocalDate.now(clock);
+        SalesOrderPriority priority = request.priority() == null
+                ? SalesOrderPriority.NORMAL
+                : request.priority();
         long sequence = salesOrderRepository.nextNumberSequence();
         String soNumber = String.format("SO-%d-%04d", today.getYear(), sequence);
 
@@ -72,6 +87,9 @@ public class SalesOrderService {
                 supplyWarehouseCode,
                 tenancy.code(),
                 today,
+                priority,
+                request.desiredDate(),
+                employeeNumber,
                 request.note(),
                 idempotencyKey,
                 request.sha256()
@@ -100,6 +118,9 @@ public class SalesOrderService {
         return new SalesOrderResponse(
                 order.getSoNumber(),
                 order.getStatus().name(),
+                order.getPriority().name(),
+                order.getRequestedBy(),
+                order.getDesiredDate(),
                 order.getFromWarehouseCode(),
                 order.getToWarehouseCode(),
                 order.getRequestedAt(),

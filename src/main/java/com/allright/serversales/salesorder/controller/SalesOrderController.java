@@ -6,9 +6,6 @@ import com.allright.serversales.salesorder.controller.docs.SalesOrderControllerD
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.service.SalesOrderService;
-import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -26,10 +23,11 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     public ResponseEntity<SalesOrderResponse> create(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
             @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
-            @RequestHeader(value = "Idempotency-Key") @NotBlank @Size(max = 100) String idempotencyKey,
-            @Valid @RequestBody SalesOrderCreateRequest request) {
+            @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @RequestHeader(value = "Idempotency-Key") String idempotencyKey,
+            @RequestBody SalesOrderCreateRequest request) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
-        SalesOrderResponse response = salesOrderService.create(tenancy, idempotencyKey, request);
+        SalesOrderResponse response = salesOrderService.create(tenancy, employeeNumber, idempotencyKey, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 

@@ -8,6 +8,7 @@ import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
@@ -43,7 +44,7 @@ class SalesOrderServiceTest {
 
     @Spy
     private Clock clock = Clock.fixed(Instant.parse("2026-12-08T00:00:00Z"),
-    ZoneId.of("Asia/Seoul"));
+            ZoneId.of("Asia/Seoul"));
 
     @InjectMocks
     private SalesOrderService salesOrderService;
@@ -58,10 +59,30 @@ class SalesOrderServiceTest {
 
     private static final ItemInfo OIL_FILTER = new ItemInfo("OIL-FLT-001", "오일필터", 3200L);
     private static final ItemInfo AIR_FILTER = new ItemInfo("AIR-FLT-002", "에어필터", 4500L);
+    private static final LocalDate DESIRED_DATE = LocalDate.of(2026, 12, 15);
+    private static final String EMPLOYEE_NUMBER = "BR003";
 
     private SalesOrderCreateRequest request(String sku, int quantity) {
-        return new SalesOrderCreateRequest("테스트",
+        return new SalesOrderCreateRequest("테스트", DESIRED_DATE, null,
                 List.of(new SalesOrderCreateRequest.Line(sku, quantity)));
+    }
+
+    private SalesOrderCreateRequest request(String sku, int quantity, SalesOrderPriority priority) {
+        return new SalesOrderCreateRequest("테스트", DESIRED_DATE, priority,
+                List.of(new SalesOrderCreateRequest.Line(sku, quantity)));
+    }
+
+    private SalesOrderCreateRequest requestWithDate(String sku, int quantity, LocalDate desiredDate) {
+        return new SalesOrderCreateRequest("테스트", desiredDate, null,
+                List.of(new SalesOrderCreateRequest.Line(sku, quantity)));
+    }
+
+    private void givenCreatable() {
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
+        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
+        when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
+        when(salesOrderRepository.save(any(SalesOrder.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
     }
 
     @Test
@@ -73,7 +94,7 @@ class SalesOrderServiceTest {
         when(salesOrderRepository.save(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        SalesOrderResponse response = salesOrderService.create(BRANCH, "key-1",
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-1",
                 request("OIL-FLT-001", 2));
 
         assertThat(response.soNumber()).isEqualTo("SO-2026-0012");
@@ -92,11 +113,11 @@ class SalesOrderServiceTest {
         when(salesOrderRepository.save(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        SalesOrderCreateRequest request = new SalesOrderCreateRequest("테스트", List.of(
+        SalesOrderCreateRequest request = new SalesOrderCreateRequest("테스트", DESIRED_DATE, null, List.of(
                 new SalesOrderCreateRequest.Line("OIL-FLT-001", 2),
                 new SalesOrderCreateRequest.Line("AIR-FLT-002", 3)));
 
-        SalesOrderResponse response = salesOrderService.create(BRANCH, "key-2", request);
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-2", request);
 
         assertThat(response.totalAmount()).isEqualTo(19900L);
         assertThat(response.lines()).hasSize(2);
@@ -109,19 +130,19 @@ class SalesOrderServiceTest {
     @DisplayName("지점 소속이 아니면 작성할 수 없다")
     void create_notBranch_forbidden() {
         Tenancy hq = new Tenancy("HQ", "WH-HQ-001");
-         assertThatThrownBy(() -> salesOrderService.create(hq, "key-3", request("OIL-FLT-001", 1)))
-                 .isInstanceOf(BusinessException.class)
-                 .extracting(e -> ((BusinessException) e).getErrorCode())
-                 .isEqualTo(CommonErrorCode.FORBIDDEN);
+        assertThatThrownBy(() -> salesOrderService.create(hq, EMPLOYEE_NUMBER,"key-3", request("OIL-FLT-001", 1)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(CommonErrorCode.FORBIDDEN);
 
-         verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
     }
 
     @Test
     @DisplayName("존재하지 않는 SKU가 있으면 작성할 수 없다")
     void create_unknownSku_rejected() {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
-        assertThatThrownBy(() -> salesOrderService.create(BRANCH, "key-4",
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-4",
                 request("NO-SUCH-SKU", 1)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.ITEM_NOT_FOUND);
@@ -140,11 +161,11 @@ class SalesOrderServiceTest {
         SalesOrderCreateRequest request = request("OIL-FLT-001", 2);
         SalesOrder previous = SalesOrder.request(
                 "SO-2026-0007", "WH-HQ-001", "WH-BR-001",
-                LocalDate.of(2026, 12,8), "테스트", "key-5", request.sha256());
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE, EMPLOYEE_NUMBER, "테스트", "key-5", request.sha256());
         previous.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
         when(salesOrderRepository.findByIdempotencyKey("key-5")).thenReturn(Optional.of(previous));
 
-        SalesOrderResponse response = salesOrderService.create(BRANCH, "key-5", request);
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-5", request);
 
         assertThat(response.soNumber()).isEqualTo("SO-2026-0007");
         assertThat(response.totalAmount()).isEqualTo(6400L);
@@ -156,11 +177,11 @@ class SalesOrderServiceTest {
     void create_sameKeyDifferentBody_conflict() {
         SalesOrder previous = SalesOrder.request(
                 "SO-2026-0007", "WH-HQ-001", "WH-BR-001",
-                LocalDate.of(2026, 12,8), "테스트", "key-6",
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE, EMPLOYEE_NUMBER, "테스트", "key-6",
                 request("OIL-FLT-001", 2).sha256());
         when(salesOrderRepository.findByIdempotencyKey("key-6")).thenReturn(Optional.of(previous));
 
-        assertThatThrownBy(() -> salesOrderService.create(BRANCH, "key-6",
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-6",
                 request("OIL-FLT-001", 5)))
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED));
@@ -176,8 +197,7 @@ class SalesOrderServiceTest {
         when(salesOrderRepository.save(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        SalesOrderResponse response = salesOrderService.create(BRANCH,
-                "key-7",
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-7",
                 request("OIL-FLT-001", 1));
 
         assertThat(response.fromWarehouseCode()).isEqualTo("WH-HQ-002");
@@ -187,7 +207,7 @@ class SalesOrderServiceTest {
     @Test
     @DisplayName("지점의 담당 창고가 없으면 작성할 수 없다")
     void create_noSupplyWarehouse_rejected() {
-        assertThatThrownBy(() -> salesOrderService.create(BRANCH, "key-8", request("OIL-FLT-001", 1)))
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-8", request("OIL-FLT-001", 1)))
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.SUPPLY_WAREHOUSE_NOT_FOUND));
 
@@ -213,6 +233,9 @@ class SalesOrderServiceTest {
                 "WH-HQ-001",
                 "WH-BR-002",
                 LocalDate.of(2026, 12, 8),
+                SalesOrderPriority.NORMAL,
+                DESIRED_DATE,
+                EMPLOYEE_NUMBER,
                 "메모",
                 "key-1",
                 "hash");
@@ -233,7 +256,10 @@ class SalesOrderServiceTest {
                 "WH-HQ-001",
                 "WH-BR-002",
                 LocalDate.of(2026, 12, 8),
-                null,
+                SalesOrderPriority.NORMAL,
+                DESIRED_DATE,
+                EMPLOYEE_NUMBER,
+                "테스트",
                 "key-1",
                 "hash");
         when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
@@ -241,5 +267,101 @@ class SalesOrderServiceTest {
         assertThatThrownBy(() -> salesOrderService.getDetail(BRANCH, "SO-2026-0012"))
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+    }
+
+    @Test
+    @DisplayName("긴급도를 생략하면 NORMAL로 저장한다")
+    void create_priorityOmitted_defaultsToNormal() {
+        givenCreatable();
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-9",
+                request("OIL-FLT-001", 1, null));
+
+        assertThat(response.priority()).isEqualTo("NORMAL");
+    }
+
+    @Test
+    @DisplayName("긴급도를 URGENT로 지정하면 그대로 저장한다")
+    void create_urgentPriority_isKept() {
+        givenCreatable();
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-10",
+                request("OIL-FLT-001", 1, SalesOrderPriority.URGENT));
+
+        assertThat(response.priority()).isEqualTo("URGENT");
+    }
+
+    @Test
+    @DisplayName("도착 희망일을 저장하고 응답한다")
+    void create_desiredDate_isReflected() {
+        givenCreatable();
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-11",
+                request("OIL-FLT-001", 1));
+
+        assertThat(response.desiredDate()).isEqualTo(DESIRED_DATE);
+    }
+
+    @Test
+    @DisplayName("도착 희망일이 오늘 이전이거나 60일 후보다 늦으면 작성할 수 없다")
+    void create_desiredDateOutOfRange_rejected() {
+        LocalDate today = LocalDate.of(2026, 12, 8);
+
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-12",
+                requestWithDate("OIL-FLT-001", 1, today.minusDays(1))))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_ERROR);
+                    assertThat(e.getErrors())
+                            .extracting(ErrorResponse.FieldViolation::field)
+                            .containsExactly("desiredDate");
+                });
+
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-13",
+                requestWithDate("OIL-FLT-001", 1, today.plusDays(61))))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_ERROR));
+
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
+
+    @Test
+    @DisplayName("도착 희망일이 오늘이거나 60일 후면 작성할 수 있다")
+    void create_desiredDateBoundaries_allowed() {
+        givenCreatable();
+        LocalDate today = LocalDate.of(2026, 12, 8);
+
+        SalesOrderResponse onToday = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-14",
+                requestWithDate("OIL-FLT-001", 1, today));
+        SalesOrderResponse onLastDay = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-15",
+                requestWithDate("OIL-FLT-001", 1, today.plusDays(60)));
+
+        assertThat(onToday.desiredDate()).isEqualTo(today);
+        assertThat(onLastDay.desiredDate()).isEqualTo(LocalDate.of(2027, 2, 6));
+    }
+
+    @Test
+    @DisplayName("요청자는 사원번호 헤더 값으로 저장한다")
+    void create_requestedBy_isEmployeeNumber() {
+        givenCreatable();
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER, "key-16",
+                request("OIL-FLT-001", 1));
+
+        assertThat(response.requestedBy()).isEqualTo(EMPLOYEE_NUMBER);
+    }
+
+    @Test
+    @DisplayName("상세 조회 응답에 긴급도, 희망일, 요청자가 포함된다")
+    void getDetail_includesPriorityDesiredDateRequestedBy() {
+        SalesOrder order = SalesOrder.request("SO-2026-0012", "WH-HQ-001", "WH-BR-001",
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.URGENT, DESIRED_DATE, EMPLOYEE_NUMBER,
+                "메모", "key-1", "hash");
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.getDetail(BRANCH, "SO-2026-0012");
+
+        assertThat(response.priority()).isEqualTo("URGENT");
+        assertThat(response.desiredDate()).isEqualTo(DESIRED_DATE);
+        assertThat(response.requestedBy()).isEqualTo(EMPLOYEE_NUMBER);
     }
 }
