@@ -193,4 +193,53 @@ class SalesOrderServiceTest {
 
         verify(salesOrderRepository, never()).save(any(SalesOrder.class));
     }
+
+    @Test
+    @DisplayName("없는 SO 번호는 조회할 수 없다")
+    void getDetail_unknownNumber_notFound() {
+        when(salesOrderRepository.findBySoNumber("SO-2026-9999")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> salesOrderService.getDetail(BRANCH, "SO-2026-9999"))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+    }
+
+    @Test
+    @DisplayName("본사는 어느 지점의 발주든 상세를 조회한다")
+    void getDetail_hq_canReadAny() {
+        Tenancy hq = Tenancy.of("HQ", "WH-HQ-001");
+        SalesOrder order = SalesOrder.request(
+                "SO-2026-0012",
+                "WH-HQ-001",
+                "WH-BR-002",
+                LocalDate.of(2026, 12, 8),
+                "메모",
+                "key-1",
+                "hash");
+        order.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.getDetail(hq, "SO-2026-0012");
+
+        assertThat(response.toWarehouseCode()).isEqualTo("WH-BR-002");
+        assertThat(response.totalAmount()).isEqualTo(6400L);
+        assertThat(response.lines()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("다른 지점의 발주는 없는 발주처럼 404로 응답한다")
+    void getDetail_otherBranch_notFound() {
+        SalesOrder order = SalesOrder.request("SO-2026-0012",
+                "WH-HQ-001",
+                "WH-BR-002",
+                LocalDate.of(2026, 12, 8),
+                null,
+                "key-1",
+                "hash");
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.getDetail(BRANCH, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+    }
 }

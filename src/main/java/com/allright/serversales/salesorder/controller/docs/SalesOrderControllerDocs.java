@@ -14,7 +14,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
-@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성")
+@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 상세 조회")
 public interface SalesOrderControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -141,4 +141,57 @@ public interface SalesOrderControllerDocs {
             String idempotencyKey,
 
             SalesOrderCreateRequest request);
+
+    @Operation(summary = "발주 요청 상세",
+            description = """
+            SO 번호로 발주 요청 한 건과 라인을 조회함
+            - 본사(`HQ`)는 모든 지점의 SO를 조회함
+            - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 조회함
+            - 다른 지점의 SO는 존재 여부를 알리지 않도록 없는 SO와 같은 404 `SALES_ORDER_NOT_FOUND`로 응답함
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "- `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없거나, 지점 소속이 다른 지점의 SO를 조회한 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    ResponseEntity<SalesOrderResponse> getDetail(
+            @Parameter(description = "소속 유형. `HQ`는 전체, `BRANCH`는 자기 지점만 조회함. Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 지점은 자기 지점 창고 코드임. Gateway가 채움", example = "WH-BR-001")
+            String tenancyCode,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber);
 }

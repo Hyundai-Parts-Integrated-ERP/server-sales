@@ -12,4 +12,6 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
     long nextNumberSequence();
 
     Optional<SalesOrder> findByIdempotencyKey(String idempotencyKey);
+
+    Optional<SalesOrder> findBySoNumber(String soNumber);
 }

@@ -32,4 +32,14 @@ public class SalesOrderController implements SalesOrderControllerDocs {
         SalesOrderResponse response = salesOrderService.create(tenancy, idempotencyKey, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
+
+    @Override
+    @GetMapping("/{soNumber}")
+    public ResponseEntity<SalesOrderResponse> getDetail(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @PathVariable String soNumber) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return ResponseEntity.ok(salesOrderService.getDetail(tenancy, soNumber));
+    }
 }
