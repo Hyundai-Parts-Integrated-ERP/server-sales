@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.springframework.cglib.core.Local;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -25,6 +26,16 @@ public class SalesOrder {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private SalesOrderStatus status;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 10)
+    private SalesOrderPriority priority;
+
+    @Column(nullable = false)
+    private LocalDate desiredDate;
+
+    @Column(nullable = false, length = 30)
+    private String requestedBy;
 
     @Column(nullable = false, length = 30)
     private String fromWarehouseCode;
@@ -52,14 +63,17 @@ public class SalesOrder {
     private List<SalesOrderLine> lines = new ArrayList<>();
 
     public static SalesOrder request(String soNumber, String fromWarehouseCode,
-                                     String toWarehouseCode, LocalDate requestedAt,
-                                     String note, String idempotencyKey, String requestHash) {
+                                     String toWarehouseCode, LocalDate requestedAt, SalesOrderPriority priority,
+                                     LocalDate desiredDate, String requestedBy, String note, String idempotencyKey, String requestHash) {
         SalesOrder order = new SalesOrder();
         order.soNumber = soNumber;
         order.status = SalesOrderStatus.REQUESTED;
         order.fromWarehouseCode = fromWarehouseCode;
         order.toWarehouseCode = toWarehouseCode;
         order.requestedAt = requestedAt;
+        order.priority = priority;
+        order.desiredDate = desiredDate;
+        order.requestedBy = requestedBy;
         order.totalAmount = 0L;
         order.note = note;
         order.idempotencyKey = idempotencyKey;
