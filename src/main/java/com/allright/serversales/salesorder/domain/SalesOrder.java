@@ -48,6 +48,7 @@ public class SalesOrder {
     private String requestHash;
 
     @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL)
+    @OrderBy("lineNo ASC")
     private List<SalesOrderLine> lines = new ArrayList<>();
 
     public static SalesOrder request(String soNumber, String fromWarehouseCode,
