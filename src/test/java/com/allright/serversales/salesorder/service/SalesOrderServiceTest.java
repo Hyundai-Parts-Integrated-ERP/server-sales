@@ -364,4 +364,19 @@ class SalesOrderServiceTest {
         assertThat(response.desiredDate()).isEqualTo(DESIRED_DATE);
         assertThat(response.requestedBy()).isEqualTo(EMPLOYEE_NUMBER);
     }
+
+    @Test
+    @DisplayName("같은 키로 만들어진 발주가 다른 지점의 것이면 이전 결과를 돌려주지 않고 409로 거절한다")
+    void create_sameKeyOtherBranch_conflict() {
+        SalesOrderCreateRequest request = request("OIL-FLT-001", 2);
+        SalesOrder previous = SalesOrder.request("SO-2026-0007", "WH-HQ-001", "WH-BR-002",
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE, "BR009",
+                "테스트", "key-17", request.sha256());
+        when(salesOrderRepository.findByIdempotencyKey("key-17")).thenReturn(Optional.of(previous));
+
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER, "key-17", request))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED));
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
 }

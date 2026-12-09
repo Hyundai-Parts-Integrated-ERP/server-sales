@@ -48,7 +48,7 @@ public interface SalesOrderControllerDocs {
                     description = """
                             - `VALIDATION_ERROR`: 본문 검증에 실패한 경우 (라인이 비었거나, SKU 형식이 다르거나, 수량이 1 미만이거나, 도착 희망일이 없는 경우)
                             - `VALIDATION_ERROR`: 도착 희망일이 오늘 이전이거나 60일 후보다 늦은 경우
-                            - `VALIDATION_ERROR`: `Idempotency-Key` 또는 `X-Employee-Number`가 없거나 빈 값인 경우. `Idempotency-Key`는 100자를 넘어도 해당함
+                            - `VALIDATION_ERROR`: `Idempotency-Key` 또는 `X-Employee-Number`가 없거나 빈 값인 경우. `Idempotency-Key`는 100자, `X-Employee-Number`는 30자를 넘어도 해당함
                             """,
                     content = @Content(
                             mediaType = JSON,
@@ -135,7 +135,10 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "409",
-                    description = "- `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 다른 본문이 들어온 경우",
+                    description = """
+                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 다른 본문이 들어온 경우
+                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 만들어진 발주가 다른 지점의 것인 경우. 이전 결과는 돌려주지 않음
+                            """,
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -155,9 +158,9 @@ public interface SalesOrderControllerDocs {
                     example = "WH-BR-001")
             String tenancyCode,
 
-            @Parameter(description = "요청자 사원번호. 필수이고 SO의 요청자(`requestedBy`)로 저장됨. Gateway가 채움",
+            @Parameter(description = "요청자 사원번호. 필수이고 30자 이하이며 SO의 요청자(`requestedBy`)로 저장됨. Gateway가 채움",
                     example = "BR003")
-            @NotBlank
+            @NotBlank @Size(max = 30)
             String employeeNumber,
 
             @Parameter(description = "중복 요청 방지용 키. 필수이고 100자 이하임. 같은 키와 같은 본문이면 이전 결과를 돌려줌",

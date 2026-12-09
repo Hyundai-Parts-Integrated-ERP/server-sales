@@ -149,4 +149,22 @@ class SalesOrderControllerTest {
                         .content(body))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    @DisplayName("사원번호가 30자를 넘으면 400 VALIDATION_ERROR로 응답한다")
+    void create_longEmployeeNumber_badRequest() throws Exception {
+        String body = """
+            {"desiredDate":"%s","lines":[{"sku":"OIL-FLT-001","quantity":2}]}
+            """.formatted(LocalDate.now().plusDays(7));
+
+        mockMvc.perform(post(CREATE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "B".repeat(31))
+                        .header("Idempotency-Key", "key-3")
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
 }

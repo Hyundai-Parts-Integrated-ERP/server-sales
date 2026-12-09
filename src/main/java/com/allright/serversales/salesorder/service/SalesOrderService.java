@@ -46,7 +46,9 @@ public class SalesOrderService {
         Optional<SalesOrder> previous = salesOrderRepository.findByIdempotencyKey(idempotencyKey);
         if (previous.isPresent()) {
             SalesOrder found = previous.get();
-            if (!found.hasSameRequest(request.sha256())) {
+            // 다른 지점의 주문이면 이전 결과를 돌려주지 않음
+            if (!tenancy.canAccess(found.getToWarehouseCode())
+                    || !found.hasSameRequest(request.sha256())) {
                 throw new BusinessException(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED);
             }
             return toResponse(found);
