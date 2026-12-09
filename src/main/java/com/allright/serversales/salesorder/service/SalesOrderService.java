@@ -85,6 +85,17 @@ public class SalesOrderService {
         return toResponse(salesOrderRepository.save(order));
     }
 
+    @Transactional(readOnly = true)
+    public SalesOrderResponse getDetail(Tenancy tenancy, String soNumber) {
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                // 본사는 어느 지점 창고든 조회 가능
+                .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))
+                // 없거나 범위 밖이면 404 반환
+                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        return toResponse(order);
+    }
+
     private SalesOrderResponse toResponse(SalesOrder order) {
         return new SalesOrderResponse(
                 order.getSoNumber(),
