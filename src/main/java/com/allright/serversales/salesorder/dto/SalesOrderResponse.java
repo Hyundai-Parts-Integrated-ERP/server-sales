@@ -1,0 +1,52 @@
+package com.allright.serversales.salesorder.dto;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.time.LocalDate;
+import java.util.List;
+
+@Schema(description = "발주 요청(SO) 응답")
+public record SalesOrderResponse(
+        @Schema(description = "SO 번호. `SO-연도-4자리` 형식", example = "SO-2026-0012")
+        String soNumber,
+
+        @Schema(description = "SO 상태. 작성 직후는 항상 `REQUESTED`", example = "REQUESTED")
+        String status,
+
+        @Schema(description = "출고 창고 코드. 요청 지점의 담당 창고", example = "WH-HQ-001")
+        String fromWarehouseCode,
+
+        @Schema(description = "도착 창고 코드. 요청 지점의 창고", example = "WH-BR-001")
+        String toWarehouseCode,
+
+        @Schema(description = "요청일", example = "2026-12-08")
+        LocalDate requestedAt,
+
+        @Schema(description = "총액. 라인별 단가 × 수량의 합", example = "535000")
+        long totalAmount,
+
+        @Schema(description = "요청 메모. 없으면 null", example = "정기 보충 발주", nullable = true)
+        String note,
+
+        @Schema(description = "SO 라인. 요청한 순서와 같음")
+        List<Line> lines
+) {
+
+    @Schema(description = "SO 라인")
+    public record Line(
+        @Schema(description = "라인 번호. 1부터 시작", example = "1")
+        int lineNo,
+
+        @Schema(description = "품목 SKU", example = "OIL-FLT-001")
+        String sku,
+
+        @Schema(description = "품목명. 작성 시점 값을 저장한 것으로 이후 바뀌지 않음", example = "오일필터")
+        String name,
+
+        @Schema(description = "단가. 작성 시점 값을 저장한 것으로 이후 바뀌지 않음", example = "3200")
+        long unitPrice,
+
+        @Schema(description = "요청 수량", example = "50")
+        int quantity
+    ) {}
+}

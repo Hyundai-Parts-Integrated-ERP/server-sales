@@ -1,0 +1,196 @@
+package com.allright.serversales.salesorder.service;
+
+import com.allright.serversales.global.auth.Tenancy;
+import com.allright.serversales.global.exception.BusinessException;
+import com.allright.serversales.global.exception.CommonErrorCode;
+import com.allright.serversales.global.exception.ErrorResponse;
+import com.allright.serversales.salesorder.client.ItemClient;
+import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.WarehouseClient;
+import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.SalesOrderResponse;
+import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
+import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.Spy;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class SalesOrderServiceTest {
+
+    @Mock
+    private SalesOrderRepository salesOrderRepository;
+
+    @Spy
+    private Clock clock = Clock.fixed(Instant.parse("2026-12-08T00:00:00Z"),
+    ZoneId.of("Asia/Seoul"));
+
+    @InjectMocks
+    private SalesOrderService salesOrderService;
+
+    private static final Tenancy BRANCH = new Tenancy("BRANCH", "WH-BR-001");
+
+    @Mock
+    private ItemClient itemClient;
+
+    @Mock
+    private WarehouseClient warehouseClient;
+
+    private static final ItemInfo OIL_FILTER = new ItemInfo("OIL-FLT-001", "오일필터", 3200L);
+    private static final ItemInfo AIR_FILTER = new ItemInfo("AIR-FLT-002", "에어필터", 4500L);
+
+    private SalesOrderCreateRequest request(String sku, int quantity) {
+        return new SalesOrderCreateRequest("테스트",
+                List.of(new SalesOrderCreateRequest.Line(sku, quantity)));
+    }
+
+    @Test
+    @DisplayName("작성하면 REQUESTED 상태로 저장하고 SO 번호를 채번한다")
+    void create_savesAsRequested() {
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
+        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
+        when(salesOrderRepository.nextNumberSequence()).thenReturn(12L);
+        when(salesOrderRepository.save(any(SalesOrder.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, "key-1",
+                request("OIL-FLT-001", 2));
+
+        assertThat(response.soNumber()).isEqualTo("SO-2026-0012");
+        ArgumentCaptor<SalesOrder> capture = ArgumentCaptor.forClass(SalesOrder.class);
+        verify(salesOrderRepository).save(capture.capture());
+        assertThat(capture.getValue().getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("라인에 품목명과 단가를 스냅샷하고 총액을 계산한다")
+    void create_snapshotsLinesAndSumsTotal() {
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
+        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
+        when(itemClient.findBySku("AIR-FLT-002")).thenReturn(Optional.of(AIR_FILTER));
+        when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
+        when(salesOrderRepository.save(any(SalesOrder.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        SalesOrderCreateRequest request = new SalesOrderCreateRequest("테스트", List.of(
+                new SalesOrderCreateRequest.Line("OIL-FLT-001", 2),
+                new SalesOrderCreateRequest.Line("AIR-FLT-002", 3)));
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, "key-2", request);
+
+        assertThat(response.totalAmount()).isEqualTo(19900L);
+        assertThat(response.lines()).hasSize(2);
+        assertThat(response.lines().get(0).name()).isEqualTo("오일필터");
+        assertThat(response.lines().get(0).unitPrice()).isEqualTo(3200L);
+        assertThat(response.lines().get(1).lineNo()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("지점 소속이 아니면 작성할 수 없다")
+    void create_notBranch_forbidden() {
+        Tenancy hq = new Tenancy("HQ", "WH-HQ-001");
+         assertThatThrownBy(() -> salesOrderService.create(hq, "key-3", request("OIL-FLT-001", 1)))
+                 .isInstanceOf(BusinessException.class)
+                 .extracting(e -> ((BusinessException) e).getErrorCode())
+                 .isEqualTo(CommonErrorCode.FORBIDDEN);
+
+         verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
+
+    @Test
+    @DisplayName("존재하지 않는 SKU가 있으면 작성할 수 없다")
+    void create_unknownSku_rejected() {
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, "key-4",
+                request("NO-SUCH-SKU", 1)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.ITEM_NOT_FOUND);
+                    assertThat(e.getErrors())
+                            .extracting(ErrorResponse.FieldViolation::field)
+                            .containsExactly("lines[0].sku");
+                });
+
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(salesOrderRepository, never()).nextNumberSequence();
+    }
+
+    @Test
+    @DisplayName("같은 Idempotency-Key와 같은 본문이면 이전 결과를 돌려준다")
+    void create_sameKeySameBody_returnsPrevious() {
+        SalesOrderCreateRequest request = request("OIL-FLT-001", 2);
+        SalesOrder previous = SalesOrder.request(
+                "SO-2026-0007", "WH-HQ-001", "WH-BR-001",
+                LocalDate.of(2026, 12,8), "테스트", "key-5", request.sha256());
+        previous.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
+        when(salesOrderRepository.findByIdempotencyKey("key-5")).thenReturn(Optional.of(previous));
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, "key-5", request);
+
+        assertThat(response.soNumber()).isEqualTo("SO-2026-0007");
+        assertThat(response.totalAmount()).isEqualTo(6400L);
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
+
+    @Test
+    @DisplayName("같은 Idempotency-Key에 다른 본문이면 409로 거부한다")
+    void create_sameKeyDifferentBody_conflict() {
+        SalesOrder previous = SalesOrder.request(
+                "SO-2026-0007", "WH-HQ-001", "WH-BR-001",
+                LocalDate.of(2026, 12,8), "테스트", "key-6",
+                request("OIL-FLT-001", 2).sha256());
+        when(salesOrderRepository.findByIdempotencyKey("key-6")).thenReturn(Optional.of(previous));
+
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, "key-6",
+                request("OIL-FLT-001", 5)))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED));
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
+
+    @Test
+    @DisplayName("출고 창고는 지점의 담당 창고로 정한다")
+    void create_usesSupplyWarehouseOfBranch() {
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-002"));
+        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
+        when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
+        when(salesOrderRepository.save(any(SalesOrder.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH,
+                "key-7",
+                request("OIL-FLT-001", 1));
+
+        assertThat(response.fromWarehouseCode()).isEqualTo("WH-HQ-002");
+        assertThat(response.toWarehouseCode()).isEqualTo("WH-BR-001");
+    }
+
+    @Test
+    @DisplayName("지점의 담당 창고가 없으면 작성할 수 없다")
+    void create_noSupplyWarehouse_rejected() {
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, "key-8", request("OIL-FLT-001", 1)))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.SUPPLY_WAREHOUSE_NOT_FOUND));
+
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
+}
