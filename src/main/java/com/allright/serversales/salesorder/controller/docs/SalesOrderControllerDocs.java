@@ -5,6 +5,7 @@ import com.allright.serversales.global.response.PageResponse;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -24,7 +25,7 @@ import org.springframework.http.ResponseEntity;
 import java.time.LocalDate;
 import java.util.List;
 
-@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · 상세 조회")
+@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · KPI · 상세 조회")
 public interface SalesOrderControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -177,6 +178,58 @@ public interface SalesOrderControllerDocs {
 
             @Valid
             SalesOrderCreateRequest request);
+
+    @Operation(summary = "발주 요청 KPI",
+            description = """
+            발주 요청(SO) 목록 화면 상단에 보여줄 건수를 조회함
+            - 본사(`HQ`)는 모든 지점을 집계함
+            - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 집계함. `approvedCount`는 도착 대기 건수임
+            - `activeCount`는 `REQUESTED`와 `APPROVED` 건수의 합임
+            - `delayedCount`는 도착 희망일이 지난 `APPROVED` 건수이고 Asia/Seoul 날짜 기준임
+            - 요청일 기간 제한 없이 집계하므로, 기본 90일만 조회하는 목록의 건수와 다를 수 있음
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderKpiResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속 유형이 `HQ`, `BRANCH`가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderKpiResponse getKpi(
+            @Parameter(description = "소속 유형(HQ, BRANCH). Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 지점은 자기 지점 창고 코드임. Gateway가 채움", example = "WH-BR-001")
+            String tenancyCode);
 
     @Operation(summary = "발주 요청 상세",
             description = """

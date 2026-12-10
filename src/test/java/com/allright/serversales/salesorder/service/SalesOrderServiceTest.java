@@ -12,6 +12,8 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCondition;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
@@ -436,5 +438,27 @@ class SalesOrderServiceTest {
                 SalesOrderSort.parse(null), PageQuery.of(0, 20)))
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.PERIOD_TOO_LONG));
+    }
+
+    @Test
+    @DisplayName("지점 KPI는 자기 지점만 집계하고 진행 중 건수는 요청과 승인의 합이다")
+    void getKpi_branch_ownScopeAndActiveSum() {
+        when(salesOrderRepository.countKpi("WH-BR-001", LocalDate.of(2026, 12, 8)))
+                .thenReturn(new SalesOrderKpiCount(1, 2, 1));
+
+        SalesOrderKpiResponse response = salesOrderService.getKpi(BRANCH);
+
+        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1));
+    }
+
+    @Test
+    @DisplayName("본사 KPI는 전체 지점을 집계한다")
+    void getKpi_hq_allBranches() {
+        when(salesOrderRepository.countKpi(null, LocalDate.of(2026, 12, 8)))
+                .thenReturn(new SalesOrderKpiCount(4, 5, 0));
+
+        SalesOrderKpiResponse response = salesOrderService.getKpi(new Tenancy("HQ", "HQ"));
+
+        assertThat(response.activeCount()).isEqualTo(9);
     }
 }
