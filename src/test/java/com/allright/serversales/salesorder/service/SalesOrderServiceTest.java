@@ -4,6 +4,7 @@ import com.allright.serversales.global.auth.Tenancy;
 import com.allright.serversales.global.exception.BusinessException;
 import com.allright.serversales.global.exception.CommonErrorCode;
 import com.allright.serversales.global.exception.ErrorResponse;
+import com.allright.serversales.global.response.PageQuery;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.WarehouseClient;
@@ -12,6 +13,9 @@ import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderSearchCondition;
+import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
+import com.allright.serversales.salesorder.dto.SalesOrderSort;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import org.junit.jupiter.api.DisplayName;
@@ -22,6 +26,10 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -378,5 +386,55 @@ class SalesOrderServiceTest {
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED));
         verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
+
+    private SalesOrderSearchCondition condition(String branchCode, LocalDate from, LocalDate to) {
+        return new SalesOrderSearchCondition(null, null, branchCode, null, null, null, from, to);
+    }
+
+    @Test
+    @DisplayName("지점 목록은 자기 지점, 취소·거절 제외, 최근 90일로 조회한다")
+    void search_branch_defaultCriteria() {
+        when(salesOrderRepository.search(any(), any())).thenReturn(Page.empty(PageRequest.of(0, 20)));
+
+        salesOrderService.search(BRANCH, condition("WH-BR-002", null, null),
+                SalesOrderSort.parse(null), PageQuery.of(0, 20));
+
+        ArgumentCaptor<SalesOrderSearchCriteria> captor =
+                ArgumentCaptor.forClass(SalesOrderSearchCriteria.class);
+        verify(salesOrderRepository).search(captor.capture(), any());
+        assertThat(captor.getValue().toWarehouseCode()).isEqualTo("WH-BR-001");
+        assertThat(captor.getValue().statuses()).containsExactly(
+                SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVED, SalesOrderStatus.RECEIVED);
+        assertThat(captor.getValue().from()).isEqualTo(LocalDate.of(2026, 9, 9));
+        assertThat(captor.getValue().to()).isEqualTo(LocalDate.of(2026, 12, 8));
+    }
+
+    @Test
+    @DisplayName("희망일이 지난 APPROVED 발주는 지연으로 표시한다")
+    void search_overdueApproved_delayed() {
+        SalesOrder order = SalesOrder.request("SO-2026-0001", "WH-HQ-001", "WH-BR-001",
+                LocalDate.of(2026, 12, 1), SalesOrderPriority.NORMAL, LocalDate.of(2026, 12, 7),
+                EMPLOYEE_NUMBER, null, "key-1", "hash");
+        ReflectionTestUtils.setField(order, "status", SalesOrderStatus.APPROVED);
+        when(salesOrderRepository.search(any(), any()))
+                .thenReturn(new PageImpl<>(List.of(order), PageRequest.of(0, 20), 1));
+
+        var response = salesOrderService.search(BRANCH, condition(null, null, null),
+                SalesOrderSort.parse(null), PageQuery.of(0, 20));
+
+        assertThat(response.content().getFirst().delayed()).isTrue();
+    }
+
+    @Test
+    @DisplayName("조회 기간이 365일을 넘으면 PERIOD_TOO_LONG이다")
+    void search_periodTooLong() {
+        SalesOrderSearchCondition condition =
+                condition(null, LocalDate.of(2025, 12, 8), LocalDate.of(2026, 12, 8));
+
+        assertThatThrownBy(() -> salesOrderService.search(BRANCH, condition,
+                SalesOrderSort.parse(null), PageQuery.of(0, 20)))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.PERIOD_TOO_LONG));
     }
 }
