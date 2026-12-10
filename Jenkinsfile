@@ -87,7 +87,7 @@ pipeline {
                             tag="${IMAGE##*:}"
                             file="helm/server-sales/values-dev.yaml"
                             git ls-files --error-unmatch "$file" > /dev/null
-                            printf 'image:\\n  tag: "%s"\\n' "$tag" > "$file"
+                            TAG="$tag" yq -i '.image.tag = strenv(TAG) | .image.tag style="double"' "$file"
                             git add "$file"
                             if git diff --cached --quiet; then exit 0; fi
 
