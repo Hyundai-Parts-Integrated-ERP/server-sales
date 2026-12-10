@@ -1,8 +1,12 @@
 package com.allright.serversales.salesorder.controller.docs;
 
 import com.allright.serversales.global.exception.ErrorResponse;
+import com.allright.serversales.global.response.PageResponse;
+import com.allright.serversales.salesorder.domain.SalesOrderPriority;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -17,7 +21,10 @@ import jakarta.validation.constraints.Size;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
-@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 상세 조회")
+import java.time.LocalDate;
+import java.util.List;
+
+@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · 상세 조회")
 public interface SalesOrderControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -223,4 +230,121 @@ public interface SalesOrderControllerDocs {
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber);
+
+    @Operation(summary = "발주 요청 목록",
+            description = """
+            조건에 맞는 발주 요청(SO)을 페이지로 조회함
+            - 본사(`HQ`)는 모든 지점의 SO를 조회하고 `branchCode`로 지점을 고를 수 있음
+            - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 조회함. `branchCode`를 보내도 무시함
+            - `statuses`는 콤마로 여러 개를 보낼 수 있고, 생략하면 `CANCELED`, `REJECTED`를 제외함
+            - `keyword`는 SO 번호 또는 지점 창고 코드의 부분 일치(대소문자 무시)임. 부품명, 지점명 검색은 지원하지 않음
+            - `sku`는 해당 SKU 라인이 하나라도 있는 SO를 조회함(정확 일치)
+            - `delayed`는 도착 희망일이 지난 `APPROVED` 상태를 지연으로 봄
+            - `from`, `to`는 요청일 기준이고 양 끝 날짜를 포함하며 Asia/Seoul 기준임
+            - `to`를 생략하면 오늘, `from`을 생략하면 `to`의 90일 전임
+            - 조회 기간은 최대 365일
+            - `sort`는 `requestedAt`, `desiredDate`, `totalQuantity`, `priority` 중 하나에 `,asc|desc`를 붙인 형식임
+            - `sort`를 생략하면 `requestedAt,desc`이고 방향을 생략하면 오름차순임
+            - 범위를 벗어난 `page`는 빈 `content`를 반환함
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "조회 성공"),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = """
+                            - `VALIDATION_ERROR`: `page`, `size`, `sort`, `statuses`, `priority`, `delayed`, 날짜 형식이 올바르지 않은 경우
+                            - `VALIDATION_ERROR`: `from`이 `to`보다 늦은 경우
+                            - `PERIOD_TOO_LONG`: 조회 기간이 365일을 넘는 경우
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                            {
+                                                "code": "VALIDATION_ERROR",
+                                                "message": "입력값을 확인해 주세요.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                                "errors": [
+                                                    { "field": "from", "reason": "to보다 늦을 수 없습니다." }
+                                                ]
+                                            }
+                                            """),
+                                    @ExampleObject(name = "PERIOD_TOO_LONG", value = """
+                                            {
+                                                "code": "PERIOD_TOO_LONG",
+                                                "message": "조회 기간은 최대 365일입니다.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                            }
+                                            """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속 유형이 `HQ`, `BRANCH`가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    PageResponse<SalesOrderSummaryResponse> search(
+            @Parameter(description = "소속 유형(HQ, BRANCH). Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 지점은 자기 지점 창고 코드임. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "SO 번호 또는 지점 창고 코드 검색어", example = "SO-2026")
+            String keyword,
+
+            @Parameter(description = "상태 목록. 생략하면 취소, 거절 제외", example = "APPROVED")
+            List<SalesOrderStatus> statuses,
+
+            @Parameter(description = "지점 창고 코드. 본사 요청에만 적용됨", example = "WH-BR-001")
+            String branchCode,
+
+            @Parameter(description = "부품 SKU", example = "OIL-FLT-001")
+            String sku,
+
+            @Parameter(description = "긴급도", example = "URGENT")
+            SalesOrderPriority priority,
+
+            @Parameter(description = "지연 여부", example = "true")
+            Boolean delayed,
+
+            @Parameter(description = "요청일 조회 시작일", example = "2026-11-01")
+            LocalDate from,
+
+            @Parameter(description = "요청일 조회 종료일", example = "2026-11-30")
+            LocalDate to,
+
+            @Parameter(description = "페이지 번호. 0부터 시작함", example = "0")
+            int page,
+
+            @Parameter(description = "페이지 크기. 1~100", example = "20")
+            int size,
+
+            @Parameter(description = "정렬", example = "requestedAt,desc")
+            String sort);
 }

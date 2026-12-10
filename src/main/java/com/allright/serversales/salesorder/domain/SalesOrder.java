@@ -4,7 +4,7 @@ import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-import org.springframework.cglib.core.Local;
+import org.hibernate.annotations.Formula;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -62,6 +62,12 @@ public class SalesOrder {
     @OrderBy("lineNo ASC")
     private List<SalesOrderLine> lines = new ArrayList<>();
 
+    @Formula("(select count(*) from sales_order_lines l where l.sales_order_id = id)")
+    private int lineCount;
+
+    @Formula("(select coalesce(sum(l.quantity), 0) from sales_order_lines l where l.sales_order_id = id)")
+    private long totalQuantity;
+
     public static SalesOrder request(String soNumber, String fromWarehouseCode,
                                      String toWarehouseCode, LocalDate requestedAt, SalesOrderPriority priority,
                                      LocalDate desiredDate, String requestedBy, String note, String idempotencyKey, String requestHash) {
@@ -90,5 +96,10 @@ public class SalesOrder {
 
     public boolean hasSameRequest(String requestHash) {
         return this.requestHash.equals(requestHash);
+    }
+
+    // 도착 희망일이 지났는데 아직 도착 확인 전(APPROVED)이면 지연
+    public boolean isDelayed(LocalDate today) {
+        return status == SalesOrderStatus.APPROVED && desiredDate.isBefore(today);
     }
 }

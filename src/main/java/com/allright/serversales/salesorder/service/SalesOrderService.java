@@ -4,21 +4,28 @@ import com.allright.serversales.global.auth.Tenancy;
 import com.allright.serversales.global.exception.BusinessException;
 import com.allright.serversales.global.exception.CommonErrorCode;
 import com.allright.serversales.global.exception.ErrorResponse;
+import com.allright.serversales.global.response.PageQuery;
+import com.allright.serversales.global.response.PageResponse;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
-import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
-import com.allright.serversales.salesorder.dto.SalesOrderResponse;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.*;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import com.allright.serversales.salesorder.repository.SalesOrderSpecifications;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -114,6 +121,52 @@ public class SalesOrderService {
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
 
         return toResponse(order);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<SalesOrderSummaryResponse> search(Tenancy tenancy,
+                                                          SalesOrderSearchCondition condition,
+                                                          Sort sort,
+                                                          PageQuery pageQuery) {
+        if (!tenancy.isHq() && !tenancy.isBranch()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        // 조회 기간 (양 끝 날짜 포함 최대 365일)
+        LocalDate today = LocalDate.now(clock);
+        LocalDate to = condition.to() != null ? condition.to() : today;
+        LocalDate from = condition.from() != null ? condition.from() : to.minusDays(90);
+        if (from.isAfter(to)) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("from", "to보다 늦을 수 없습니다.")));
+        }
+        if (ChronoUnit.DAYS.between(from, to) + 1 > 365) {
+            throw new BusinessException(CommonErrorCode.PERIOD_TOO_LONG);
+        }
+
+        // 상태를 지정하지 않으면 취소, 거절 제외
+        List<SalesOrderStatus> statuses = condition.statuses() == null || condition.statuses().isEmpty()
+                ? List.of(SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVED, SalesOrderStatus.RECEIVED)
+                : condition.statuses();
+
+        // 지점은 자기 지점으로 고정, 본사는 branchCode로 선택
+        String toWarehouseCode = tenancy.isBranch() ? tenancy.code() : condition.branchCode();
+
+        SalesOrderSearchCriteria criteria = new SalesOrderSearchCriteria(
+                condition.keyword(), statuses, toWarehouseCode, condition.sku(),
+                condition.priority(), condition.delayed(), from, to, today);
+
+        // 너무 큰 page는 조회 위치가 int를 넘으므로 빈 목록으로 응답
+        if (pageQuery.isOffsetOverflow()) {
+            long total = salesOrderRepository.count(SalesOrderSpecifications.matching(criteria));
+            int totalPages = (int) Math.ceil((double) total / pageQuery.size());
+            return new PageResponse<>(List.of(), pageQuery.page(), pageQuery.size(), total, totalPages);
+        }
+
+        Page<SalesOrderSummaryResponse> result = salesOrderRepository
+                .search(criteria, PageRequest.of(pageQuery.page(), pageQuery.size(), sort))
+                .map(order -> SalesOrderSummaryResponse.from(order, today));
+        return PageResponse.from(result);
     }
 
     private SalesOrderResponse toResponse(SalesOrder order) {

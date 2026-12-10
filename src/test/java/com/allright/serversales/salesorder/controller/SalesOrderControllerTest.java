@@ -14,10 +14,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -164,6 +167,33 @@ class SalesOrderControllerTest {
                         .header("X-Employee-Number", "B".repeat(31))
                         .header("Idempotency-Key", "key-3")
                         .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("목록은 조건을 받아 200과 페이지로 응답한다")
+    void search_ok() throws Exception {
+        when(salesOrderRepository.search(any(), any()))
+                .thenReturn(new PageImpl<>(List.of(orderTo("WH-BR-001")), PageRequest.of(0, 20), 1));
+
+        mockMvc.perform(get(CREATE_URL)
+                        .param("statuses", "REQUESTED", "APPROVED")
+                        .param("sort", "totalQuantity,desc")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].soNumber").value("SO-2026-0012"))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    @DisplayName("지원하지 않는 정렬 조건은 400이다")
+    void search_invalidSort_badRequest() throws Exception {
+        mockMvc.perform(get(CREATE_URL)
+                        .param("sort", "note,asc")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
     }
