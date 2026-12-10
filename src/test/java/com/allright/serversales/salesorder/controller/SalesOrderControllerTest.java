@@ -1,0 +1,200 @@
+package com.allright.serversales.salesorder.controller;
+
+import com.allright.serversales.global.config.ClockConfig;
+import com.allright.serversales.salesorder.client.ItemClient;
+import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.WarehouseClient;
+import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderPriority;
+import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import com.allright.serversales.salesorder.service.SalesOrderService;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.http.MediaType;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@WebMvcTest(SalesOrderController.class)
+@Import({SalesOrderService.class, ClockConfig.class})
+class SalesOrderControllerTest {
+
+    private static final String URL = "/api/v1/sales/sales-orders/{soNumber}";
+    private static final String CREATE_URL = "/api/v1/sales/sales-orders";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private SalesOrderRepository salesOrderRepository;
+
+    @MockitoBean
+    private ItemClient itemClient;
+
+    @MockitoBean
+    private WarehouseClient warehouseClient;
+
+    private SalesOrder orderTo(String toWarehouseCode) {
+        SalesOrder order = SalesOrder.request("SO-2026-0012",
+                "WH-HQ-001",
+                toWarehouseCode,
+                LocalDate.of(2026, 12, 8),
+                SalesOrderPriority.NORMAL,
+                LocalDate.of(2026, 12, 15),
+                "BR003",
+                "메모",
+                "key-1",
+                "hash");
+        order.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
+        return order;
+    }
+
+    @Test
+    @DisplayName("지점은 자기 지점의 발주를 200으로 조회한다")
+    void getDetail_ownBranch_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(get(URL, "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.soNumber").value("SO-2026-0012"))
+                .andExpect(jsonPath("$.lines[0].lineNo").value(1));
+    }
+
+    @Test
+    @DisplayName("다른 지점의 발주는 404 SALES_ORDER_NOT_FOUND로 응답한다")
+    void getDetail_otherBranch_notFound() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-002")));
+
+        mockMvc.perform(get(URL, "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("SALES_ORDER_NOT_FOUND"));
+    }
+
+    @Test
+    @DisplayName("없는 SO 번호도 404 SALES_ORDER_NOT_FOUND로 응답한다")
+    void getDetail_unknownNumber_notFound() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-9999")).thenReturn(Optional.empty());
+
+        mockMvc.perform(get(URL, "SO-2026-9999")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("SALES_ORDER_NOT_FOUND"));
+    }
+
+    @Test
+    @DisplayName("소속 헤더가 없으면 401 UNAUTHENTICATED로 응답한다")
+    void getDetail_noTenancyHeaders_unauthorized() throws Exception {
+        mockMvc.perform(get(URL, "SO-2026-0012"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+    }
+
+    @Test
+    @DisplayName("작성 요청이 올바르면 201로 응답한다")
+    void create_valid_created() throws Exception {
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
+        when(itemClient.findBySku("OIL-FLT-001"))
+                .thenReturn(Optional.of(new ItemInfo("OIL-FLT-001", "오일필터", 3200L)));
+        when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
+        when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        String body = """
+            {"desiredDate":"%s","priority":"URGENT","lines":[{"sku":"OIL-FLT-001","quantity":2}]}
+            """.formatted(LocalDate.now().plusDays(7));
+
+        mockMvc.perform(post(CREATE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .header("Idempotency-Key", "key-1")
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.priority").value("URGENT"))
+                .andExpect(jsonPath("$.requestedBy").value("BR003"));
+    }
+
+    @Test
+    @DisplayName("도착 희망일이 없으면 400으로 응답한다")
+    void create_noDesiredDate_badRequest() throws Exception {
+        String body = """
+            {"lines":[{"sku":"OIL-FLT-001","quantity":2}]}
+            """;
+
+        mockMvc.perform(post(CREATE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .header("Idempotency-Key", "key-2")
+                        .content(body))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("사원번호가 30자를 넘으면 400 VALIDATION_ERROR로 응답한다")
+    void create_longEmployeeNumber_badRequest() throws Exception {
+        String body = """
+            {"desiredDate":"%s","lines":[{"sku":"OIL-FLT-001","quantity":2}]}
+            """.formatted(LocalDate.now().plusDays(7));
+
+        mockMvc.perform(post(CREATE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "B".repeat(31))
+                        .header("Idempotency-Key", "key-3")
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("목록은 조건을 받아 200과 페이지로 응답한다")
+    void search_ok() throws Exception {
+        when(salesOrderRepository.search(any(), any()))
+                .thenReturn(new PageImpl<>(List.of(orderTo("WH-BR-001")), PageRequest.of(0, 20), 1));
+
+        mockMvc.perform(get(CREATE_URL)
+                        .param("statuses", "REQUESTED", "APPROVED")
+                        .param("sort", "totalQuantity,desc")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].soNumber").value("SO-2026-0012"))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    @DisplayName("지원하지 않는 정렬 조건은 400이다")
+    void search_invalidSort_badRequest() throws Exception {
+        mockMvc.perform(get(CREATE_URL)
+                        .param("sort", "note,asc")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+}

@@ -1,0 +1,24 @@
+package com.allright.serversales.salesorder.exception;
+
+import com.allright.serversales.global.exception.ErrorCode;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+
+@Getter
+@RequiredArgsConstructor
+public enum SalesOrderErrorCode implements ErrorCode {
+
+    ITEM_NOT_FOUND(
+            HttpStatus.NOT_FOUND, "ITEM_NOT_FOUND", "부품을 찾을 수 없습니다."),
+    SUPPLY_WAREHOUSE_NOT_FOUND(
+            HttpStatus.NOT_FOUND, "SUPPLY_WAREHOUSE_NOT_FOUND", "지점의 담당 창고를 찾을 수 없습니다."),
+    SALES_ORDER_NOT_FOUND(
+            HttpStatus.NOT_FOUND, "SALES_ORDER_NOT_FOUND", "발주 요청을 찾을 수 없습니다."),
+    IDEMPOTENCY_KEY_REUSED(
+            HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_REUSED", "같은 요청 키로 다른 요청이 들어왔습니다.");
+
+    private final HttpStatus status;
+    private final String code;
+    private final String message;
+}

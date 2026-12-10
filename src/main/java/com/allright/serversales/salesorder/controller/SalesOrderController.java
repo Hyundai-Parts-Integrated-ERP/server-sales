@@ -1,0 +1,74 @@
+package com.allright.serversales.salesorder.controller;
+
+import com.allright.serversales.global.auth.AuthHeaders;
+import com.allright.serversales.global.auth.Tenancy;
+import com.allright.serversales.global.response.PageQuery;
+import com.allright.serversales.global.response.PageResponse;
+import com.allright.serversales.salesorder.controller.docs.SalesOrderControllerDocs;
+import com.allright.serversales.salesorder.domain.SalesOrderPriority;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.*;
+import com.allright.serversales.salesorder.service.SalesOrderService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
+import java.util.List;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/api/v1/sales/sales-orders")
+public class SalesOrderController implements SalesOrderControllerDocs {
+
+    private final SalesOrderService salesOrderService;
+
+    @Override
+    @PostMapping
+    public ResponseEntity<SalesOrderResponse> create(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @RequestHeader(value = "Idempotency-Key") String idempotencyKey,
+            @RequestBody SalesOrderCreateRequest request) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        SalesOrderResponse response = salesOrderService.create(tenancy, employeeNumber, idempotencyKey, request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    @Override
+    @GetMapping("/{soNumber}")
+    public ResponseEntity<SalesOrderResponse> getDetail(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @PathVariable String soNumber) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return ResponseEntity.ok(salesOrderService.getDetail(tenancy, soNumber));
+    }
+
+    @Override
+    @GetMapping
+    public PageResponse<SalesOrderSummaryResponse> search(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) List<SalesOrderStatus> statuses,
+            @RequestParam(required = false) String branchCode,
+            @RequestParam(required = false) String sku,
+            @RequestParam(required = false) SalesOrderPriority priority,
+            @RequestParam(required = false) Boolean delayed,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String sort) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.search(
+                tenancy,
+                new SalesOrderSearchCondition(keyword, statuses, branchCode, sku, priority, delayed, from, to),
+                SalesOrderSort.parse(sort),
+                PageQuery.of(page, size));
+    }
+}

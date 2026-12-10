@@ -1,0 +1,350 @@
+package com.allright.serversales.salesorder.controller.docs;
+
+import com.allright.serversales.global.exception.ErrorResponse;
+import com.allright.serversales.global.response.PageResponse;
+import com.allright.serversales.salesorder.domain.SalesOrderPriority;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.SalesOrderResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+
+import java.time.LocalDate;
+import java.util.List;
+
+@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · 상세 조회")
+public interface SalesOrderControllerDocs {
+
+    String JSON = MediaType.APPLICATION_JSON_VALUE;
+
+    @Operation(summary = "발주 요청 작성",
+            description = """
+            지점이 본사에 부품 발주 요청(SO)을 작성함
+            - `X-Tenancy-Type`이 `BRANCH`인 지점 소속만 작성 가능
+            - 요청은 항상 `REQUESTED` 상태로 저장됨
+            - 출고 창고는 요청 지점의 담당 창고로 정해지고, 도착 창고는 `X-Tenancy-Code`의 지점 창고임
+            - 도착 희망일(`desiredDate`)은 필수이고 오늘부터 60일 후까지만 지정 가능함
+            - 긴급도(`priority`)는 `NORMAL`, `URGENT` 중 하나이고 생략하면 `NORMAL`로 저장됨
+            - 요청자(`requestedBy`)는 본문이 아니라 `X-Employee-Number` 헤더 값으로 저장됨
+            - 라인의 품목명과 단가는 작성 시점 값으로 저장되고, 총액은 단가 × 수량의 합임
+            - 같은 `Idempotency-Key`와 같은 본문으로 다시 요청하면 새로 만들지 않고 이전 결과를 같은 형식으로 돌려줌
+            - 같은 `Idempotency-Key`에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "201",
+                    description = "작성 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = """
+                            - `VALIDATION_ERROR`: 본문 검증에 실패한 경우 (라인이 비었거나, SKU 형식이 다르거나, 수량이 1 미만이거나, 도착 희망일이 없는 경우)
+                            - `VALIDATION_ERROR`: 도착 희망일이 오늘 이전이거나 60일 후보다 늦은 경우
+                            - `VALIDATION_ERROR`: `Idempotency-Key` 또는 `X-Employee-Number`가 없거나 빈 값인 경우. `Idempotency-Key`는 100자, `X-Employee-Number`는 30자를 넘어도 해당함
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                            {
+                                                "code": "VALIDATION_ERROR",
+                                                "message": "입력값을 확인해 주세요.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                                "errors": [
+                                                    { "field": "lines[0].quantity", "reason": "0보다 커야 합니다" }
+                                                ]
+                                            }
+                                            """),
+                                    @ExampleObject(name = "VALIDATION_ERROR (도착 희망일 범위)", value = """
+                                            {
+                                                "code": "VALIDATION_ERROR",
+                                                "message": "입력값을 확인해 주세요.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                                "errors": [
+                                                    { "field": "desiredDate", "reason": "도착 희망일은 오늘부터 60일 후까지 가능합니다." }
+                                                ]
+                                            }
+                                            """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 지점(`BRANCH`)이 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = """
+                            - `ITEM_NOT_FOUND`: 요청 라인에 Item에 없는 SKU가 있는 경우. `errors`에 해당 라인의 위치가 담김
+                            - `SUPPLY_WAREHOUSE_NOT_FOUND`: 요청 지점의 담당 창고가 없는 경우
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "ITEM_NOT_FOUND", value = """
+                                            {
+                                                "code": "ITEM_NOT_FOUND",
+                                                "message": "부품을 찾을 수 없습니다.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                                "errors": [
+                                                    { "field": "lines[0].sku", "reason": "존재하지 않는 SKU입니다." }
+                                                ]
+                                            }
+                                            """),
+                                    @ExampleObject(name = "SUPPLY_WAREHOUSE_NOT_FOUND", value = """
+                                            {
+                                                "code": "SUPPLY_WAREHOUSE_NOT_FOUND",
+                                                "message": "지점의 담당 창고를 찾을 수 없습니다.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                            }
+                                            """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "409",
+                    description = """
+                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 다른 본문이 들어온 경우
+                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 만들어진 발주가 다른 지점의 것인 경우. 이전 결과는 돌려주지 않음
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "IDEMPOTENCY_KEY_REUSED", value = """
+                                    {
+                                        "code": "IDEMPOTENCY_KEY_REUSED",
+                                        "message": "같은 요청 키로 다른 요청이 들어왔습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    ResponseEntity<SalesOrderResponse> create(
+            @Parameter(description = "소속 유형. `BRANCH`만 작성 가능함. Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 작성 지점의 창고 코드이며 SO의 도착 창고가 됨. Gateway가 채움",
+                    example = "WH-BR-001")
+            String tenancyCode,
+
+            @Parameter(description = "요청자 사원번호. 필수이고 30자 이하이며 SO의 요청자(`requestedBy`)로 저장됨. Gateway가 채움",
+                    example = "BR003")
+            @NotBlank @Size(max = 30)
+            String employeeNumber,
+
+            @Parameter(description = "중복 요청 방지용 키. 필수이고 100자 이하임. 같은 키와 같은 본문이면 이전 결과를 돌려줌",
+                    example = "7c1d2c1e-5b8a-4f0e-9a3d-2f6b1c9e4d10")
+            @NotBlank @Size(max = 100)
+            String idempotencyKey,
+
+            @Valid
+            SalesOrderCreateRequest request);
+
+    @Operation(summary = "발주 요청 상세",
+            description = """
+            SO 번호로 발주 요청 한 건과 라인을 조회함
+            - 본사(`HQ`)는 모든 지점의 SO를 조회함
+            - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 조회함
+            - 다른 지점의 SO는 존재 여부를 알리지 않도록 없는 SO와 같은 404 `SALES_ORDER_NOT_FOUND`로 응답함
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "- `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없거나, 지점 소속이 다른 지점의 SO를 조회한 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    ResponseEntity<SalesOrderResponse> getDetail(
+            @Parameter(description = "소속 유형. `HQ`는 전체, `BRANCH`는 자기 지점만 조회함. Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 지점은 자기 지점 창고 코드임. Gateway가 채움", example = "WH-BR-001")
+            String tenancyCode,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber);
+
+    @Operation(summary = "발주 요청 목록",
+            description = """
+            조건에 맞는 발주 요청(SO)을 페이지로 조회함
+            - 본사(`HQ`)는 모든 지점의 SO를 조회하고 `branchCode`로 지점을 고를 수 있음
+            - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 조회함. `branchCode`를 보내도 무시함
+            - `statuses`는 콤마로 여러 개를 보낼 수 있고, 생략하면 `CANCELED`, `REJECTED`를 제외함
+            - `keyword`는 SO 번호 또는 지점 창고 코드의 부분 일치(대소문자 무시)임. 부품명, 지점명 검색은 지원하지 않음
+            - `sku`는 해당 SKU 라인이 하나라도 있는 SO를 조회함(정확 일치)
+            - `delayed`는 도착 희망일이 지난 `APPROVED` 상태를 지연으로 봄
+            - `from`, `to`는 요청일 기준이고 양 끝 날짜를 포함하며 Asia/Seoul 기준임
+            - `to`를 생략하면 오늘, `from`을 생략하면 `to`의 90일 전임
+            - 조회 기간은 최대 365일
+            - `sort`는 `requestedAt`, `desiredDate`, `totalQuantity`, `priority` 중 하나에 `,asc|desc`를 붙인 형식임
+            - `sort`를 생략하면 `requestedAt,desc`이고 방향을 생략하면 오름차순임
+            - 범위를 벗어난 `page`는 빈 `content`를 반환함
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "조회 성공"),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = """
+                            - `VALIDATION_ERROR`: `page`, `size`, `sort`, `statuses`, `priority`, `delayed`, 날짜 형식이 올바르지 않은 경우
+                            - `VALIDATION_ERROR`: `from`이 `to`보다 늦은 경우
+                            - `PERIOD_TOO_LONG`: 조회 기간이 365일을 넘는 경우
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                            {
+                                                "code": "VALIDATION_ERROR",
+                                                "message": "입력값을 확인해 주세요.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                                "errors": [
+                                                    { "field": "from", "reason": "to보다 늦을 수 없습니다." }
+                                                ]
+                                            }
+                                            """),
+                                    @ExampleObject(name = "PERIOD_TOO_LONG", value = """
+                                            {
+                                                "code": "PERIOD_TOO_LONG",
+                                                "message": "조회 기간은 최대 365일입니다.",
+                                                "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                            }
+                                            """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속 유형이 `HQ`, `BRANCH`가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    PageResponse<SalesOrderSummaryResponse> search(
+            @Parameter(description = "소속 유형(HQ, BRANCH). Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 지점은 자기 지점 창고 코드임. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "SO 번호 또는 지점 창고 코드 검색어", example = "SO-2026")
+            String keyword,
+
+            @Parameter(description = "상태 목록. 생략하면 취소, 거절 제외", example = "APPROVED")
+            List<SalesOrderStatus> statuses,
+
+            @Parameter(description = "지점 창고 코드. 본사 요청에만 적용됨", example = "WH-BR-001")
+            String branchCode,
+
+            @Parameter(description = "부품 SKU", example = "OIL-FLT-001")
+            String sku,
+
+            @Parameter(description = "긴급도", example = "URGENT")
+            SalesOrderPriority priority,
+
+            @Parameter(description = "지연 여부", example = "true")
+            Boolean delayed,
+
+            @Parameter(description = "요청일 조회 시작일", example = "2026-11-01")
+            LocalDate from,
+
+            @Parameter(description = "요청일 조회 종료일", example = "2026-11-30")
+            LocalDate to,
+
+            @Parameter(description = "페이지 번호. 0부터 시작함", example = "0")
+            int page,
+
+            @Parameter(description = "페이지 크기. 1~100", example = "20")
+            int size,
+
+            @Parameter(description = "정렬", example = "requestedAt,desc")
+            String sort);
+}

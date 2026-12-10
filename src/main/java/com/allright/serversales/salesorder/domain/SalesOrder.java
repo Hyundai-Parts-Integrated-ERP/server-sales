@@ -1,0 +1,105 @@
+package com.allright.serversales.salesorder.domain;
+
+import jakarta.persistence.*;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import org.hibernate.annotations.Formula;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+@Entity
+@Table(name = "sales_orders")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class SalesOrder {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 20)
+    private String soNumber;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private SalesOrderStatus status;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 10)
+    private SalesOrderPriority priority;
+
+    @Column(nullable = false)
+    private LocalDate desiredDate;
+
+    @Column(nullable = false, length = 30)
+    private String requestedBy;
+
+    @Column(nullable = false, length = 30)
+    private String fromWarehouseCode;
+
+    @Column(nullable = false, length = 30)
+    private String toWarehouseCode;
+
+    @Column(nullable = false)
+    private LocalDate requestedAt;
+
+    @Column(nullable = false)
+    private long totalAmount;
+
+    @Column(length = 200)
+    private String note;
+
+    @Column(nullable = false, length = 100)
+    private String idempotencyKey;
+
+    @Column(nullable = false, length = 64)
+    private String requestHash;
+
+    @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL)
+    @OrderBy("lineNo ASC")
+    private List<SalesOrderLine> lines = new ArrayList<>();
+
+    @Formula("(select count(*) from sales_order_lines l where l.sales_order_id = id)")
+    private int lineCount;
+
+    @Formula("(select coalesce(sum(l.quantity), 0) from sales_order_lines l where l.sales_order_id = id)")
+    private long totalQuantity;
+
+    public static SalesOrder request(String soNumber, String fromWarehouseCode,
+                                     String toWarehouseCode, LocalDate requestedAt, SalesOrderPriority priority,
+                                     LocalDate desiredDate, String requestedBy, String note, String idempotencyKey, String requestHash) {
+        SalesOrder order = new SalesOrder();
+        order.soNumber = soNumber;
+        order.status = SalesOrderStatus.REQUESTED;
+        order.fromWarehouseCode = fromWarehouseCode;
+        order.toWarehouseCode = toWarehouseCode;
+        order.requestedAt = requestedAt;
+        order.priority = priority;
+        order.desiredDate = desiredDate;
+        order.requestedBy = requestedBy;
+        order.totalAmount = 0L;
+        order.note = note;
+        order.idempotencyKey = idempotencyKey;
+        order.requestHash = requestHash;
+        return order;
+    }
+
+    public void addLine(String sku, String nameSnapshot, long unitPriceSnapshot, int quantity) {
+        SalesOrderLine line = SalesOrderLine.of(this, lines.size() + 1, sku, nameSnapshot,
+                unitPriceSnapshot, quantity);
+        lines.add(line);
+        totalAmount += line.amount();
+    }
+
+    public boolean hasSameRequest(String requestHash) {
+        return this.requestHash.equals(requestHash);
+    }
+
+    // 도착 희망일이 지났는데 아직 도착 확인 전(APPROVED)이면 지연
+    public boolean isDelayed(LocalDate today) {
+        return status == SalesOrderStatus.APPROVED && desiredDate.isBefore(today);
+    }
+}
