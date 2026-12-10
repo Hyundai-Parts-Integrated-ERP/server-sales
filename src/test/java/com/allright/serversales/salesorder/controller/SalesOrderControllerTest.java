@@ -6,6 +6,7 @@ import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -196,5 +198,19 @@ class SalesOrderControllerTest {
                         .header("X-Tenancy-Code", "HQ"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("KPI를 200으로 조회한다")
+    void getKpi_ok() throws Exception {
+        when(salesOrderRepository.countKpi(eq("WH-BR-001"), any()))
+                .thenReturn(new SalesOrderKpiCount(1, 2, 0));
+
+        mockMvc.perform(get(CREATE_URL + "/summary")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeCount").value(3))
+                .andExpect(jsonPath("$.approvedCount").value(2));
     }
 }

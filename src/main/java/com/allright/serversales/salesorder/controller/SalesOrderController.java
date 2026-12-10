@@ -39,6 +39,15 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     }
 
     @Override
+    @GetMapping("/summary")
+    public SalesOrderKpiResponse getKpi(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.getKpi(tenancy);
+    }
+
+    @Override
     @GetMapping("/{soNumber}")
     public ResponseEntity<SalesOrderResponse> getDetail(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,

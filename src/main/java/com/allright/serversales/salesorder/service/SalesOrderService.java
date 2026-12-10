@@ -169,6 +169,19 @@ public class SalesOrderService {
         return PageResponse.from(result);
     }
 
+    @Transactional(readOnly = true)
+    public SalesOrderKpiResponse getKpi(Tenancy tenancy) {
+        if (!tenancy.isHq() && !tenancy.isBranch()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        // 지점은 자기 지점만, 본사는 전체(null) 조회 가능
+        String toWarehouseCode = tenancy.isBranch() ? tenancy.code() : null;
+
+        return SalesOrderKpiResponse.from(
+                salesOrderRepository.countKpi(toWarehouseCode, LocalDate.now(clock)));
+    }
+
     private SalesOrderResponse toResponse(SalesOrder order) {
         return new SalesOrderResponse(
                 order.getSoNumber(),
