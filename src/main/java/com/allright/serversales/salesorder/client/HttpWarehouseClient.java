@@ -23,6 +23,11 @@ public class HttpWarehouseClient implements WarehouseClient {
                     .uri("/internal/warehouses/{code}", branchCode)
                     .retrieve()
                     .body(WarehouseResponse.class);
+
+            // 2xx인데 본문이 없으면 담당 창고를 알 수 없음. 없는 지점(404)과 구분하려고 장애로 처리함
+            if (response == null) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
             return Optional.ofNullable(response.supplyWarehouseCode());
         } catch (HttpClientErrorException.NotFound e) {
             // 없는 지점은 호출 측에서 SUPPLY_WAREHOUSE_NOT_FOUND로 처리
