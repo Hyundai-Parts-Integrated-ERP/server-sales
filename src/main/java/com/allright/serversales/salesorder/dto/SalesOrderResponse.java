@@ -10,7 +10,7 @@ public record SalesOrderResponse(
         @Schema(description = "SO 번호. `SO-연도-4자리` 형식", example = "SO-2026-0012")
         String soNumber,
 
-        @Schema(description = "SO 상태. 작성 직후는 항상 `REQUESTED`", example = "REQUESTED")
+        @Schema(description = "SO 상태. 작성 직후는 `REQUESTED`이고 본사가 승인하면 `APPROVED`가 됨", example = "REQUESTED")
         String status,
 
         @Schema(description = "긴급도. `NORMAL` 또는 `URGENT`", example = "URGENT")
@@ -31,6 +31,12 @@ public record SalesOrderResponse(
 
         @Schema(description = "요청일", example = "2026-12-08")
         LocalDate requestedAt,
+
+        @Schema(description = "승인자 사원번호. 승인 전에는 null임", example = "HQ002", nullable = true)
+        String approvedBy,
+
+        @Schema(description = "승인일. Asia/Seoul 날짜 기준이고 승인 전에는 null임", example = "2026-12-09", nullable = true)
+        LocalDate approvedAt,
 
         @Schema(description = "총액. 라인별 단가 × 수량의 합", example = "535000")
         long totalAmount,

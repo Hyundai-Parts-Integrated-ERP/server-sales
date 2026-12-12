@@ -7,6 +7,7 @@ import com.allright.serversales.global.exception.ErrorResponse;
 import com.allright.serversales.global.response.PageQuery;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
@@ -66,6 +67,9 @@ class SalesOrderServiceTest {
 
     @Mock
     private WarehouseClient warehouseClient;
+
+    @Mock
+    private StockClient stockClient;
 
     private static final ItemInfo OIL_FILTER = new ItemInfo("OIL-FLT-001", "오일필터", 3200L);
     private static final ItemInfo AIR_FILTER = new ItemInfo("AIR-FLT-002", "에어필터", 4500L);
@@ -460,5 +464,69 @@ class SalesOrderServiceTest {
         SalesOrderKpiResponse response = salesOrderService.getKpi(new Tenancy("HQ", "HQ"));
 
         assertThat(response.activeCount()).isEqualTo(9);
+    }
+
+    private static final Tenancy HQ = new Tenancy("HQ", "HQ");
+
+    private SalesOrder requestedOrder() {
+        SalesOrder order = SalesOrder.request("SO-2026-0012", "WH-HQ-001", "WH-BR-001",
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE,
+                EMPLOYEE_NUMBER, "메모", "key-1", "hash");
+        order.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
+        return order;
+    }
+
+    @Test
+    @DisplayName("승인하면 재고를 예약하고 승인자와 승인일을 남긴다")
+    void approve_reservesStockAndApproves() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.approve(HQ, "HQ002", "SO-2026-0012");
+
+        verify(stockClient).reserve(order, "HQ002");
+        assertThat(response.status()).isEqualTo("APPROVED");
+        assertThat(response.approvedBy()).isEqualTo("HQ002");
+        assertThat(response.approvedAt()).isEqualTo(LocalDate.of(2026, 12, 8));
+    }
+
+    @Test
+    @DisplayName("재고가 부족하면 REQUESTED 상태로 남는다")
+    void approve_insufficientStock_keepsRequested() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        doThrow(new BusinessException(SalesOrderErrorCode.INSUFFICIENT_STOCK))
+                .when(stockClient).reserve(order, "HQ002");
+
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INSUFFICIENT_STOCK));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(order.getApprovedBy()).isNull();
+    }
+
+    @Test
+    @DisplayName("지점은 발주를 승인할 수 없다")
+    void approve_branch_forbidden() {
+        assertThatThrownBy(() -> salesOrderService.approve(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(salesOrderRepository, stockClient);
+    }
+
+    @Test
+    @DisplayName("이미 승인한 발주는 재고를 다시 예약하지 않고 거부한다")
+    void approve_alreadyApproved_rejected() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+
+        verifyNoInteractions(stockClient);
     }
 }
