@@ -10,6 +10,7 @@ import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
+import com.allright.serversales.salesorder.domain.RejectReason;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
@@ -136,6 +137,34 @@ public class SalesOrderService {
         return toResponse(order);
     }
 
+    @Transactional
+    public SalesOrderResponse reject(Tenancy tenancy, String soNumber, SalesOrderRejectRequest request) {
+        // 거절은 본사 업무
+        if (!tenancy.isHq()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        // 이미 처리된 발주를 덮어쓰면 승인으로 예약된 재고가 풀리지 않은 채 REJECTED가 되므로 먼저 막음
+        if (!order.isRequested()) {
+            throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
+        }
+
+        // OTHER 사유는 코드만으로 이유를 알 수 없어 지점이 확인할 메모가 있어야 함
+        if (request.reasonCode() == RejectReason.OTHER && (request.memo() == null || request.memo().isBlank())) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("memo",
+                            "사유가 OTHER이면 메모가 필요합니다.")));
+        }
+
+        // 승인과 달리 예약한 재고가 없어서 Inventory를 호출하지 않음
+        order.reject(request.reasonCode(), request.memo());
+
+        return toResponse(order);
+    }
+
     @Transactional(readOnly = true)
     public SalesOrderResponse getDetail(Tenancy tenancy, String soNumber) {
         SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
@@ -220,6 +249,8 @@ public class SalesOrderService {
                 order.getApprovedAt(),
                 order.getTotalAmount(),
                 order.getNote(),
+                order.getRejectReasonCode() == null ? null : order.getRejectReasonCode().name(),
+                order.getRejectMemo(),
                 order.getLines().stream()
                         .map(l -> new SalesOrderResponse.Line(
                                 l.getLineNo(), l.getSku(), l.getNameSnapshot(),
