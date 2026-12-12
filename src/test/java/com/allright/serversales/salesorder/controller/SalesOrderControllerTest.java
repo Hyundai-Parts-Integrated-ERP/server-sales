@@ -232,4 +232,35 @@ class SalesOrderControllerTest {
                 .andExpect(jsonPath("$.status").value("APPROVED"))
                 .andExpect(jsonPath("$.approvedBy").value("HQ002"));
     }
+
+    @Test
+    @DisplayName("본사가 거절하면 200과 REJECTED, 거절 사유를 응답한다")
+    void reject_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reasonCode": "OUT_OF_STOCK", "memo": "본사 재고 없음"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.rejectReasonCode").value("OUT_OF_STOCK"))
+                .andExpect(jsonPath("$.rejectMemo").value("본사 재고 없음"));
+    }
+
+    @Test
+    @DisplayName("거절 사유 코드가 없으면 400 VALIDATION_ERROR를 응답한다")
+    void reject_withoutReasonCode_badRequest() throws Exception {
+        mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
 }
