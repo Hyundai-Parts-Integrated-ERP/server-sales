@@ -58,6 +58,10 @@ public class SalesOrder {
     @Column(nullable = false, length = 64)
     private String requestHash;
 
+    // 저장 시 version이 달라졌으면 JPA가 예외를 던짐. 동시 승인에서 나중에 저장하는 쪽이 실패함
+    @Version
+    private long version;
+
     // 승인 전에는 값이 없으므로 nullable
     @Column(length = 30)
     private String approvedBy;
