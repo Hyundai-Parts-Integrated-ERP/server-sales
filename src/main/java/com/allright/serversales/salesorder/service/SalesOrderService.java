@@ -8,6 +8,7 @@ import com.allright.serversales.global.response.PageQuery;
 import com.allright.serversales.global.response.PageResponse;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
@@ -37,6 +38,7 @@ public class SalesOrderService {
     private final SalesOrderRepository salesOrderRepository;
     private final ItemClient itemClient;
     private final WarehouseClient warehouseClient;
+    private final StockClient stockClient;
     private final Clock clock;
 
     @Transactional
@@ -110,6 +112,28 @@ public class SalesOrderService {
         }
 
         return toResponse(salesOrderRepository.save(order));
+    }
+
+    @Transactional
+    public SalesOrderResponse approve(Tenancy tenancy, String employeeNumber, String soNumber) {
+        // 승인은 본사 업무
+        if (!tenancy.isHq()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        // 예약보다 먼저 검사해야 처리가 끝난 발주의 재고가 다시 잡히지 않음
+        if (!order.isRequested()) {
+            throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
+        }
+
+        // 예약이 실패하면 예외가 나가므로 상태는 REQUESTED로 남음
+        stockClient.reserve(order, employeeNumber);
+        order.approve(employeeNumber, LocalDate.now(clock));
+
+        return toResponse(order);
     }
 
     @Transactional(readOnly = true)
@@ -192,6 +216,8 @@ public class SalesOrderService {
                 order.getFromWarehouseCode(),
                 order.getToWarehouseCode(),
                 order.getRequestedAt(),
+                order.getApprovedBy(),
+                order.getApprovedAt(),
                 order.getTotalAmount(),
                 order.getNote(),
                 order.getLines().stream()

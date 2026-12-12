@@ -3,6 +3,7 @@ package com.allright.serversales.salesorder.controller;
 import com.allright.serversales.global.config.ClockConfig;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
@@ -50,6 +51,9 @@ class SalesOrderControllerTest {
 
     @MockitoBean
     private WarehouseClient warehouseClient;
+
+    @MockitoBean
+    private StockClient stockClient;
 
     private SalesOrder orderTo(String toWarehouseCode) {
         SalesOrder order = SalesOrder.request("SO-2026-0012",
@@ -212,5 +216,20 @@ class SalesOrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.activeCount").value(3))
                 .andExpect(jsonPath("$.approvedCount").value(2));
+    }
+
+    @Test
+    @DisplayName("본사가 승인하면 200과 APPROVED를 응답한다")
+    void approve_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/approve", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .header("X-Employee-Number", "HQ002"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.approvedBy").value("HQ002"));
     }
 }

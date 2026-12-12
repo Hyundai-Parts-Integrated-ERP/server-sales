@@ -58,6 +58,17 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     }
 
     @Override
+    @PostMapping("/{soNumber}/approve")
+    public SalesOrderResponse approve(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @PathVariable String soNumber) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.approve(tenancy, employeeNumber, soNumber);
+    }
+
+    @Override
     @GetMapping
     public PageResponse<SalesOrderSummaryResponse> search(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
