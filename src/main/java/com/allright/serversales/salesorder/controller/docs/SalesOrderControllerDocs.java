@@ -367,6 +367,7 @@ public interface SalesOrderControllerDocs {
                     description = """
                             - `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우
                             - `INSUFFICIENT_STOCK`: 출고 창고의 가용 재고가 부족한 경우
+                            - `CONCURRENT_MODIFICATION`: 같은 SO를 다른 요청이 먼저 처리해 저장이 충돌한 경우. SO를 다시 조회한 뒤 재시도해야 함
                             """,
                     content = @Content(
                             mediaType = JSON,
@@ -388,12 +389,19 @@ public interface SalesOrderControllerDocs {
                                             { "field": "OIL-FLT-001@WH-HQ-001", "reason": "가용 재고가 부족합니다." }
                                         ]
                                     }
+                                    """),
+                                    @ExampleObject(name = "CONCURRENT_MODIFICATION", value = """
+                                    {
+                                        "code": "CONCURRENT_MODIFICATION",
+                                        "message": "다른 요청이 처리 중입니다. 잠시 후 다시 시도해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
                                     """)
                             })),
 
             @ApiResponse(
                     responseCode = "503",
-                    description = "- `UPSTREAM_UNAVAILABLE`: Inventory에 연결할 수 없거나 재고 예약이 예상하지 못한 오류로 실패한 경우. 상태는 `REQUESTED`로 유지되며 같은 요청을 다시 보내도 됨",
+                    description = "- `UPSTREAM_UNAVAILABLE`: Inventory에 연결할 수 없거나, 담당 창고 조회가 본문 없이 응답하거나, 재고 예약이 예상하지 못한 오류로 실패한 경우. 상태는 `REQUESTED`로 유지되며 같은 요청을 다시 보내도 됨",
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),

@@ -56,4 +56,15 @@ class HttpWarehouseClientTest {
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
     }
+
+    @Test
+    @DisplayName("응답 본문이 비어 있으면 연동 오류로 바꾼다")
+    void findSupplyWarehouseCode_emptyBody() {
+        server.expect(requestTo("http://inventory/internal/warehouses/WH-BR-001"))
+                .andRespond(withSuccess());
+
+        assertThatThrownBy(() -> warehouseClient.findSupplyWarehouseCode("WH-BR-001"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+    }
 }

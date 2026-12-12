@@ -4,16 +4,19 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // 실제 PostgreSQL에서 쿼리를 실행하고, 넣은 데이터는 테스트가 끝나면 롤백함
 @SpringBootTest
@@ -27,6 +30,9 @@ class SalesOrderRepositoryTest {
 
     @Autowired
     private SalesOrderRepository salesOrderRepository;
+
+    @Autowired
+    private EntityManager entityManager;
 
     private void save(int number, String toWarehouseCode, SalesOrderStatus status, LocalDate desiredDate) {
         SalesOrder order = SalesOrder.request("SO-TEST-" + number, "WH-HQ-001", toWarehouseCode,
@@ -67,5 +73,26 @@ class SalesOrderRepositoryTest {
                         before.delayedCount() + 2));
         assertThat(salesOrderRepository.countKpi("WH-TEST-NONE", TODAY))
                 .isEqualTo(new SalesOrderKpiCount(0, 0, 0));
+    }
+
+    @Test
+    @DisplayName("다른 요청이 먼저 같은 발주를 바꿨으면 저장이 낙관적 락 예외로 실패한다")
+    void save_staleVersion_throwsOptimisticLockException() {
+        SalesOrder order = SalesOrder.request("SO-TEST-LOCK", "WH-HQ-001", BRANCH_A,
+                TODAY, SalesOrderPriority.NORMAL, TODAY.plusDays(3),
+                "BR003", null, "lock-test", "hash");
+        salesOrderRepository.saveAndFlush(order);
+        entityManager.clear();
+
+        // 같은 발주를 읽은 뒤, 다른 트랜잭션이 먼저 반영한 상황을 SQL로 흉내냄
+        SalesOrder loaded = salesOrderRepository.findById(order.getId()).orElseThrow();
+        entityManager.createNativeQuery("update sales_orders set version = version + 1 where id = :id")
+                .setParameter("id", order.getId())
+                .executeUpdate();
+
+        loaded.approve("HQ001", TODAY);
+
+        assertThatThrownBy(() -> salesOrderRepository.saveAndFlush(loaded))
+                .isInstanceOf(ObjectOptimisticLockingFailureException.class);
     }
 }
