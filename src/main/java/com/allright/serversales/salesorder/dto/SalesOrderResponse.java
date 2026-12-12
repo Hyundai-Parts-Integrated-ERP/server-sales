@@ -10,7 +10,7 @@ public record SalesOrderResponse(
         @Schema(description = "SO 번호. `SO-연도-4자리` 형식", example = "SO-2026-0012")
         String soNumber,
 
-        @Schema(description = "SO 상태. 작성 직후는 `REQUESTED`이고 본사가 승인하면 `APPROVED`가 됨", example = "REQUESTED")
+        @Schema(description = "SO 상태. 작성 직후는 `REQUESTED`이고 본사가 승인하면 `APPROVED`, 거절하면 `REJECTED`가 됨", example = "REQUESTED")
         String status,
 
         @Schema(description = "긴급도. `NORMAL` 또는 `URGENT`", example = "URGENT")
@@ -43,6 +43,12 @@ public record SalesOrderResponse(
 
         @Schema(description = "요청 메모. 없으면 null", example = "정기 보충 발주", nullable = true)
         String note,
+
+        @Schema(description = "거절 사유 코드. 거절되지 않았으면 null", example = "OUT_OF_STOCK", nullable = true)
+        String rejectReasonCode,
+
+        @Schema(description = "거절 메모. 없으면 null", example = "본사 재고 없음", nullable = true)
+        String rejectMemo,
 
         @Schema(description = "SO 라인. 요청한 순서와 같음")
         List<Line> lines

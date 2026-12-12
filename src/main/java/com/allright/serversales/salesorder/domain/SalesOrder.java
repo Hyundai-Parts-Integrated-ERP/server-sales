@@ -68,6 +68,14 @@ public class SalesOrder {
 
     private LocalDate approvedAt;
 
+    // 거절 전에는 값이 없으므로 nullable
+    @Enumerated(EnumType.STRING)
+    @Column(length = 30)
+    private RejectReason rejectReasonCode;
+
+    @Column(length = 200)
+    private String rejectMemo;
+
     @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL)
     @OrderBy("lineNo ASC")
     private List<SalesOrderLine> lines = new ArrayList<>();
@@ -116,6 +124,12 @@ public class SalesOrder {
         this.status = SalesOrderStatus.APPROVED;
         this.approvedBy = approvedBy;
         this.approvedAt = approvedAt;
+    }
+
+    public void reject(RejectReason reasonCode, String memo) {
+        this.status = SalesOrderStatus.REJECTED;
+        this.rejectReasonCode = reasonCode;
+        this.rejectMemo = memo;
     }
 
     // 도착 희망일이 지났는데 아직 도착 확인 전(APPROVED)이면 지연

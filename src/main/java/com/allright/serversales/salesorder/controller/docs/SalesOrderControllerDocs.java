@@ -6,6 +6,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderRejectRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,7 +26,7 @@ import org.springframework.http.ResponseEntity;
 import java.time.LocalDate;
 import java.util.List;
 
-@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · KPI · 상세 조회 · 승인")
+@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · KPI · 상세 조회 · 승인 · 거절")
 public interface SalesOrderControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -427,6 +428,111 @@ public interface SalesOrderControllerDocs {
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber);
+
+    @Operation(summary = "발주 요청 거절",
+            description = """
+            본사가 지점의 발주 요청(SO)을 사유와 함께 거절함
+            - 본사(`HQ`)만 거절 가능함
+            - `REQUESTED` 상태의 SO만 거절 가능함
+            - 거절하면 상태가 `REJECTED`가 되고 사유(`rejectReasonCode`)와 메모(`rejectMemo`)가 저장됨. 지점은 상세 조회에서 사유를 확인함
+            - `reasonCode`는 `OUT_OF_STOCK`, `POLICY_VIOLATION`, `DUPLICATE_REQUEST`, `OTHER` 중 하나이고 필수임
+            - `reasonCode`가 `OTHER`이면 `memo`가 필수이고 빈 값이면 400 `VALIDATION_ERROR`임
+            - 승인과 달리 예약한 재고가 없으므로 Inventory를 호출하지 않음
+            - 거절한 SO는 다시 처리할 수 없음
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "거절 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "- `VALIDATION_ERROR`: `reasonCode`가 없는 경우, `reasonCode`가 `OTHER`인데 `memo`가 없거나 빈 값인 경우, `memo`가 200자를 넘는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                    {
+                                        "code": "VALIDATION_ERROR",
+                                        "message": "입력값을 확인해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "memo", "reason": "사유가 OTHER이면 메모가 필요합니다." }
+                                        ]
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 본사(`HQ`)가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "- `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "409",
+                    description = "- `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "INVALID_STATUS_TRANSITION", value = """
+                                    {
+                                        "code": "INVALID_STATUS_TRANSITION",
+                                        "message": "현재 상태에서는 처리할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderResponse reject(
+            @Parameter(description = "소속 유형. `HQ`만 거절 가능함. Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber,
+
+            @Valid
+            SalesOrderRejectRequest request);
 
     @Operation(summary = "발주 요청 목록",
             description = """

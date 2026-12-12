@@ -69,6 +69,17 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     }
 
     @Override
+    @PostMapping("/{soNumber}/reject")
+    public SalesOrderResponse reject(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @PathVariable String soNumber,
+            @RequestBody SalesOrderRejectRequest request) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.reject(tenancy, soNumber, request);
+    }
+
+    @Override
     @GetMapping
     public PageResponse<SalesOrderSummaryResponse> search(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
