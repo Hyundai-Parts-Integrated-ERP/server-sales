@@ -25,6 +25,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class StockClientTest {
 
     private static final String RESERVE_URL = "http://inventory/internal/stocks/reserve";
+    private static final String RELEASE_URL = "http://inventory/internal/stocks/release";
 
     private MockRestServiceServer server;
     private StockClient stockClient;
@@ -90,5 +91,22 @@ class StockClientTest {
         assertThatThrownBy(() -> stockClient.reserve(order(), "HQ002"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+    }
+
+    @Test
+    @DisplayName("SO 번호로 고정한 commandId와 출고 창고로 예약 해제를 요청한다")
+    void release_sendsFixedCommandIdAndFromWarehouse() {
+        server.expect(requestTo(RELEASE_URL))
+                .andExpect(jsonPath("$.commandId").value("SO_RELEASE:SO-2026-0012"))
+                .andExpect(jsonPath("$.sourceType").value("SALES_ORDER"))
+                .andExpect(jsonPath("$.performedBy").value("HQ002"))
+                .andExpect(jsonPath("$.lines[0].sku").value("OIL-FLT-001"))
+                .andExpect(jsonPath("$.lines[0].warehouseCode").value("WH-HQ-001"))
+                .andExpect(jsonPath("$.lines[0].quantity").value(2))
+                .andRespond(withSuccess("{\"stocks\":[]}", MediaType.APPLICATION_JSON));
+
+        stockClient.release(order(), "HQ002");
+
+        server.verify();
     }
 }

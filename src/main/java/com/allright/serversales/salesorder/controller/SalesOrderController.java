@@ -80,6 +80,18 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     }
 
     @Override
+    @PostMapping("/{soNumber}/cancel")
+    public SalesOrderResponse cancel(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @PathVariable String soNumber,
+            @RequestBody SalesOrderCancelRequest request) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.cancel(tenancy, employeeNumber, soNumber, request);
+    }
+
+    @Override
     @GetMapping
     public PageResponse<SalesOrderSummaryResponse> search(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
