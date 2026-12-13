@@ -7,11 +7,17 @@ import com.allright.serversales.global.exception.ErrorResponse;
 import com.allright.serversales.global.response.PageQuery;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
+import com.allright.serversales.salesorder.domain.RejectReason;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.SalesOrderCancelRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderRejectRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCondition;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
@@ -64,6 +70,9 @@ class SalesOrderServiceTest {
 
     @Mock
     private WarehouseClient warehouseClient;
+
+    @Mock
+    private StockClient stockClient;
 
     private static final ItemInfo OIL_FILTER = new ItemInfo("OIL-FLT-001", "오일필터", 3200L);
     private static final ItemInfo AIR_FILTER = new ItemInfo("AIR-FLT-002", "에어필터", 4500L);
@@ -436,5 +445,296 @@ class SalesOrderServiceTest {
                 SalesOrderSort.parse(null), PageQuery.of(0, 20)))
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.PERIOD_TOO_LONG));
+    }
+
+    @Test
+    @DisplayName("지점 KPI는 자기 지점만 집계하고 진행 중 건수는 요청과 승인의 합이다")
+    void getKpi_branch_ownScopeAndActiveSum() {
+        when(salesOrderRepository.countKpi("WH-BR-001", LocalDate.of(2026, 12, 8)))
+                .thenReturn(new SalesOrderKpiCount(1, 2, 1));
+
+        SalesOrderKpiResponse response = salesOrderService.getKpi(BRANCH);
+
+        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1));
+    }
+
+    @Test
+    @DisplayName("본사 KPI는 전체 지점을 집계한다")
+    void getKpi_hq_allBranches() {
+        when(salesOrderRepository.countKpi(null, LocalDate.of(2026, 12, 8)))
+                .thenReturn(new SalesOrderKpiCount(4, 5, 0));
+
+        SalesOrderKpiResponse response = salesOrderService.getKpi(new Tenancy("HQ", "HQ"));
+
+        assertThat(response.activeCount()).isEqualTo(9);
+    }
+
+    private static final Tenancy HQ = new Tenancy("HQ", "HQ");
+
+    private SalesOrder requestedOrder() {
+        SalesOrder order = SalesOrder.request("SO-2026-0012", "WH-HQ-001", "WH-BR-001",
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE,
+                EMPLOYEE_NUMBER, "메모", "key-1", "hash");
+        order.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
+        return order;
+    }
+
+    @Test
+    @DisplayName("승인하면 재고를 예약하고 승인자와 승인일을 남긴다")
+    void approve_reservesStockAndApproves() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.approve(HQ, "HQ002", "SO-2026-0012");
+
+        verify(stockClient).reserve(order, "HQ002");
+        assertThat(response.status()).isEqualTo("APPROVED");
+        assertThat(response.approvedBy()).isEqualTo("HQ002");
+        assertThat(response.approvedAt()).isEqualTo(LocalDate.of(2026, 12, 8));
+    }
+
+    @Test
+    @DisplayName("재고가 부족하면 REQUESTED 상태로 남는다")
+    void approve_insufficientStock_keepsRequested() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        doThrow(new BusinessException(SalesOrderErrorCode.INSUFFICIENT_STOCK))
+                .when(stockClient).reserve(order, "HQ002");
+
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INSUFFICIENT_STOCK));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(order.getApprovedBy()).isNull();
+    }
+
+    @Test
+    @DisplayName("지점은 발주를 승인할 수 없다")
+    void approve_branch_forbidden() {
+        assertThatThrownBy(() -> salesOrderService.approve(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(salesOrderRepository, stockClient);
+    }
+
+    @Test
+    @DisplayName("이미 승인한 발주는 재고를 다시 예약하지 않고 거부한다")
+    void approve_alreadyApproved_rejected() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("거절하면 REJECTED로 바꾸고 사유를 저장해 응답한다")
+    void reject_savesReason() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.reject(HQ, "SO-2026-0012",
+                new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, "본사 재고 없음"));
+
+        assertThat(response.status()).isEqualTo("REJECTED");
+        assertThat(response.rejectReasonCode()).isEqualTo("OUT_OF_STOCK");
+        assertThat(response.rejectMemo()).isEqualTo("본사 재고 없음");
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("사유가 OTHER인데 메모가 비어 있으면 거절할 수 없다")
+    void reject_otherWithoutMemo_validationError() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, "SO-2026-0012",
+                new SalesOrderRejectRequest(RejectReason.OTHER, " ")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.VALIDATION_ERROR));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("이미 승인한 발주는 거절할 수 없다")
+    void reject_alreadyApproved_rejected() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, "SO-2026-0012",
+                new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, null)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(order.getRejectReasonCode()).isNull();
+    }
+
+    @Test
+    @DisplayName("지점은 발주를 거절할 수 없다")
+    void reject_branch_forbidden() {
+        assertThatThrownBy(() -> salesOrderService.reject(BRANCH, "SO-2026-0012",
+                new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, null)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(salesOrderRepository, stockClient);
+    }
+
+    @Test
+    @DisplayName("지점이 본인이 작성한 REQUESTED 발주를 취소하면 CANCELED로 바꾸고 사유를 저장한다")
+    void cancel_branchOwnRequested_canceled() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
+                new SalesOrderCancelRequest("중복 작성"));
+
+        assertThat(response.status()).isEqualTo("CANCELED");
+        assertThat(response.cancelReason()).isEqualTo("중복 작성");
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("지점은 다른 사람이 작성한 발주를 취소할 수 없다")
+    void cancel_branchOthersOrder_forbidden() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, "BR999", "SO-2026-0012",
+                new SalesOrderCancelRequest("사유")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("지점은 승인된 발주를 취소할 수 없다")
+    void cancel_branchApproved_forbidden() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
+                new SalesOrderCancelRequest("사유")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("다른 지점의 발주는 존재하지 않는 것으로 본다")
+    void cancel_otherBranch_notFound() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.cancel(new Tenancy("BRANCH", "WH-BR-002"),
+                EMPLOYEE_NUMBER, "SO-2026-0012", new SalesOrderCancelRequest("사유")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("본사는 REQUESTED 발주를 사유와 함께 취소할 수 있다")
+    void cancel_hqRequested_canceled() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
+                new SalesOrderCancelRequest("지점 요청"));
+
+        assertThat(response.status()).isEqualTo("CANCELED");
+        assertThat(response.cancelReason()).isEqualTo("지점 요청");
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("본사가 사유 없이 취소하면 VALIDATION_ERROR이고 상태는 그대로다")
+    void cancel_hqWithoutReason_validationError() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
+                new SalesOrderCancelRequest(" ")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.VALIDATION_ERROR));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("본사가 APPROVED 발주를 취소하면 예약을 해제하고 CANCELED로 바꾼다")
+    void cancel_hqApproved_releasesReservation() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ002", "SO-2026-0012",
+                new SalesOrderCancelRequest("재고 오류"));
+
+        assertThat(response.status()).isEqualTo("CANCELED");
+        verify(stockClient).release(order, "HQ002");
+    }
+
+    @Test
+    @DisplayName("예약 해제에 실패하면 APPROVED 상태를 유지한다")
+    void cancel_releaseFails_keepsApproved() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
+                .when(stockClient).release(order, "HQ002");
+
+        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ002", "SO-2026-0012",
+                new SalesOrderCancelRequest("재고 오류")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("본사도 이미 거절한 발주는 취소할 수 없다")
+    void cancel_hqRejected_invalidStatusTransition() {
+        SalesOrder order = requestedOrder();
+        order.reject(RejectReason.OUT_OF_STOCK, null);
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
+                new SalesOrderCancelRequest("사유")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REJECTED);
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("지점이 이미 취소한 본인 발주를 다시 취소하면 상태 전이 오류다")
+    void cancel_branchAlreadyCanceled_invalidStatusTransition() {
+        SalesOrder order = requestedOrder();
+        order.cancel("먼저 취소");
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
+                new SalesOrderCancelRequest("사유")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+
+        assertThat(order.getCancelReason()).isEqualTo("먼저 취소");
+        verifyNoInteractions(stockClient);
     }
 }

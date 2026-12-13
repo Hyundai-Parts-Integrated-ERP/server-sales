@@ -4,7 +4,10 @@ import com.allright.serversales.global.exception.ErrorResponse;
 import com.allright.serversales.global.response.PageResponse;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.SalesOrderCancelRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderRejectRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -24,7 +27,7 @@ import org.springframework.http.ResponseEntity;
 import java.time.LocalDate;
 import java.util.List;
 
-@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · 상세 조회")
+@Tag(name = "SalesOrder", description = "발주 요청(SO) 작성 · 목록 · KPI · 상세 조회 · 승인 · 거절")
 public interface SalesOrderControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -178,6 +181,58 @@ public interface SalesOrderControllerDocs {
             @Valid
             SalesOrderCreateRequest request);
 
+    @Operation(summary = "발주 요청 KPI",
+            description = """
+            발주 요청(SO) 목록 화면 상단에 보여줄 건수를 조회함
+            - 본사(`HQ`)는 모든 지점을 집계함
+            - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 집계함. `approvedCount`는 도착 대기 건수임
+            - `activeCount`는 `REQUESTED`와 `APPROVED` 건수의 합임
+            - `delayedCount`는 도착 희망일이 지난 `APPROVED` 건수이고 Asia/Seoul 날짜 기준임
+            - 요청일 기간 제한 없이 집계하므로, 기본 90일만 조회하는 목록의 건수와 다를 수 있음
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderKpiResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속 유형이 `HQ`, `BRANCH`가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderKpiResponse getKpi(
+            @Parameter(description = "소속 유형(HQ, BRANCH). Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 지점은 자기 지점 창고 코드임. Gateway가 채움", example = "WH-BR-001")
+            String tenancyCode);
+
     @Operation(summary = "발주 요청 상세",
             description = """
             SO 번호로 발주 요청 한 건과 라인을 조회함
@@ -230,6 +285,379 @@ public interface SalesOrderControllerDocs {
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber);
+
+    @Operation(summary = "발주 요청 승인",
+            description = """
+            본사가 지점의 발주 요청(SO)을 승인하고 출고 창고의 재고를 예약함
+            - 본사(`HQ`)만 승인 가능함
+            - `REQUESTED` 상태의 SO만 승인 가능함
+            - 출고 창고는 SO에 저장된 지점 담당 창고이고, 라인의 요청 수량 전체를 예약함
+            - 출고 창고의 가용 재고(현재고 - 예약 재고)가 부족하면 409 `INSUFFICIENT_STOCK`이며 `errors`에 부족한 `SKU@창고코드`가 담김. 이때 상태는 `REQUESTED`로 유지되고 예약도 반영되지 않음
+            - 승인하면 상태가 `APPROVED`가 되고 승인자(`approvedBy`)는 `X-Employee-Number`, 승인일(`approvedAt`)은 Asia/Seoul 오늘 날짜로 저장됨
+            - 예약은 SO 번호로 정한 키로 요청하므로 같은 SO를 다시 요청해도 재고는 한 번만 예약됨
+            - 본문은 없음
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "승인 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "- `VALIDATION_ERROR`: `X-Employee-Number`가 없거나 빈 값이거나 30자를 넘는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                    {
+                                        "code": "VALIDATION_ERROR",
+                                        "message": "입력값을 확인해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "employeeNumber", "reason": "크기가 0에서 30 사이여야 합니다" }
+                                        ]
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 본사(`HQ`)가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "- `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "409",
+                    description = """
+                            - `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우
+                            - `INSUFFICIENT_STOCK`: 출고 창고의 가용 재고가 부족한 경우
+                            - `CONCURRENT_MODIFICATION`: 같은 SO를 다른 요청이 먼저 처리해 저장이 충돌한 경우. SO를 다시 조회한 뒤 재시도해야 함
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "INVALID_STATUS_TRANSITION", value = """
+                                    {
+                                        "code": "INVALID_STATUS_TRANSITION",
+                                        "message": "현재 상태에서는 처리할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """),
+                                    @ExampleObject(name = "INSUFFICIENT_STOCK", value = """
+                                    {
+                                        "code": "INSUFFICIENT_STOCK",
+                                        "message": "가용 재고가 부족합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "OIL-FLT-001@WH-HQ-001", "reason": "가용 재고가 부족합니다." }
+                                        ]
+                                    }
+                                    """),
+                                    @ExampleObject(name = "CONCURRENT_MODIFICATION", value = """
+                                    {
+                                        "code": "CONCURRENT_MODIFICATION",
+                                        "message": "다른 요청이 처리 중입니다. 잠시 후 다시 시도해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "- `UPSTREAM_UNAVAILABLE`: Inventory에 연결할 수 없거나, 담당 창고 조회가 본문 없이 응답하거나, 재고 예약이 예상하지 못한 오류로 실패한 경우. 상태는 `REQUESTED`로 유지되며 같은 요청을 다시 보내도 됨",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UPSTREAM_UNAVAILABLE", value = """
+                                    {
+                                        "code": "UPSTREAM_UNAVAILABLE",
+                                        "message": "연동 서비스에 일시적으로 연결할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderResponse approve(
+            @Parameter(description = "소속 유형. `HQ`만 승인 가능함. Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "승인자 사원번호. 필수이고 30자 이하이며 SO의 승인자(`approvedBy`)로 저장됨. Gateway가 채움",
+                    example = "HQ002")
+            @NotBlank @Size(max = 30)
+            String employeeNumber,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber);
+
+    @Operation(summary = "발주 요청 거절",
+            description = """
+            본사가 지점의 발주 요청(SO)을 사유와 함께 거절함
+            - 본사(`HQ`)만 거절 가능함
+            - `REQUESTED` 상태의 SO만 거절 가능함
+            - 거절하면 상태가 `REJECTED`가 되고 사유(`rejectReasonCode`)와 메모(`rejectMemo`)가 저장됨. 지점은 상세 조회에서 사유를 확인함
+            - `reasonCode`는 `OUT_OF_STOCK`, `POLICY_VIOLATION`, `DUPLICATE_REQUEST`, `OTHER` 중 하나이고 필수임
+            - `reasonCode`가 `OTHER`이면 `memo`가 필수이고 빈 값이면 400 `VALIDATION_ERROR`임
+            - 승인과 달리 예약한 재고가 없으므로 Inventory를 호출하지 않음
+            - 거절한 SO는 다시 처리할 수 없음
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "거절 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "- `VALIDATION_ERROR`: `reasonCode`가 없는 경우, `reasonCode`가 `OTHER`인데 `memo`가 없거나 빈 값인 경우, `memo`가 200자를 넘는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                    {
+                                        "code": "VALIDATION_ERROR",
+                                        "message": "입력값을 확인해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "memo", "reason": "사유가 OTHER이면 메모가 필요합니다." }
+                                        ]
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 본사(`HQ`)가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "- `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "409",
+                    description = "- `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "INVALID_STATUS_TRANSITION", value = """
+                                    {
+                                        "code": "INVALID_STATUS_TRANSITION",
+                                        "message": "현재 상태에서는 처리할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderResponse reject(
+            @Parameter(description = "소속 유형. `HQ`만 거절 가능함. Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber,
+
+            @Valid
+            SalesOrderRejectRequest request);
+
+    @Operation(summary = "발주 요청 취소",
+            description = """
+            발주 요청(SO)을 취소함
+            - 지점(`BRANCH`)은 본인이 작성한(`requestedBy`가 `X-Employee-Number`와 같은) 자기 지점의 `REQUESTED` SO만 취소 가능함. 사유는 선택임
+            - 본사(`HQ`)는 `REQUESTED`와 `APPROVED` SO를 취소 가능함. 사유(`reason`)가 필수이고 비어 있으면 400 `VALIDATION_ERROR`임
+            - 취소하면 상태가 `CANCELED`가 되고 사유가 `cancelReason`으로 저장됨. 지점은 상세 조회에서 사유를 확인함
+            - `APPROVED` SO를 취소하면 Inventory에 예약 해제를 요청한 뒤 `CANCELED`로 바꿈. 해제가 실패하면 상태는 `APPROVED`로 유지됨
+            - `REQUESTED` SO는 예약한 재고가 없으므로 Inventory를 호출하지 않음
+            - `REJECTED`, `RECEIVED`, `CANCELED` SO는 취소할 수 없음
+            - 다른 지점의 SO는 없는 것으로 보고 404를 응답함
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "취소 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "- `VALIDATION_ERROR`: 본사가 사유 없이 취소한 경우, `reason`이 500자를 넘는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                    {
+                                        "code": "VALIDATION_ERROR",
+                                        "message": "입력값을 확인해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "reason", "reason": "본사가 취소할 때는 사유가 필요합니다." }
+                                        ]
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 지점이 다른 사람이 작성한 SO를 취소하는 경우, 지점이 `APPROVED` SO를 취소하는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "- `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없거나 다른 지점의 SO인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "409",
+                    description = "- `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 또는 `APPROVED` 상태가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "INVALID_STATUS_TRANSITION", value = """
+                                    {
+                                        "code": "INVALID_STATUS_TRANSITION",
+                                        "message": "현재 상태에서는 처리할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "- `UPSTREAM_UNAVAILABLE`: `APPROVED` SO의 예약 해제 요청이 Inventory 연결 실패 등으로 실패한 경우. 상태는 `APPROVED`로 유지되며 같은 요청을 다시 보내도 됨",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UPSTREAM_UNAVAILABLE", value = """
+                                    {
+                                        "code": "UPSTREAM_UNAVAILABLE",
+                                        "message": "연동 서비스에 일시적으로 연결할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderResponse cancel(
+            @Parameter(description = "소속 유형. `HQ` 또는 `BRANCH`. Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 지점이면 자기 지점 창고 코드. Gateway가 채움", example = "WH-BR-001")
+            String tenancyCode,
+
+            @Parameter(description = "취소하는 사람의 사원번호. 필수이고 30자 이하임. 지점은 SO의 작성자(`requestedBy`)와 같아야 함. APPROVED 취소 시 예약 해제의 요청자로 전달됨. Gateway가 채움",
+                    example = "BR003")
+            @NotBlank @Size(max = 30)
+            String employeeNumber,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber,
+
+            @Valid
+            SalesOrderCancelRequest request);
 
     @Operation(summary = "발주 요청 목록",
             description = """

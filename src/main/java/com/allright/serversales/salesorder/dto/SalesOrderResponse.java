@@ -10,7 +10,7 @@ public record SalesOrderResponse(
         @Schema(description = "SO 번호. `SO-연도-4자리` 형식", example = "SO-2026-0012")
         String soNumber,
 
-        @Schema(description = "SO 상태. 작성 직후는 항상 `REQUESTED`", example = "REQUESTED")
+        @Schema(description = "SO 상태. 작성 직후는 `REQUESTED`이고 본사가 승인하면 `APPROVED`, 거절하면 `REJECTED`가 됨", example = "REQUESTED")
         String status,
 
         @Schema(description = "긴급도. `NORMAL` 또는 `URGENT`", example = "URGENT")
@@ -32,11 +32,26 @@ public record SalesOrderResponse(
         @Schema(description = "요청일", example = "2026-12-08")
         LocalDate requestedAt,
 
+        @Schema(description = "승인자 사원번호. 승인 전에는 null임", example = "HQ002", nullable = true)
+        String approvedBy,
+
+        @Schema(description = "승인일. Asia/Seoul 날짜 기준이고 승인 전에는 null임", example = "2026-12-09", nullable = true)
+        LocalDate approvedAt,
+
         @Schema(description = "총액. 라인별 단가 × 수량의 합", example = "535000")
         long totalAmount,
 
         @Schema(description = "요청 메모. 없으면 null", example = "정기 보충 발주", nullable = true)
         String note,
+
+        @Schema(description = "거절 사유 코드. 거절되지 않았으면 null", example = "OUT_OF_STOCK", nullable = true)
+        String rejectReasonCode,
+
+        @Schema(description = "거절 메모. 없으면 null", example = "본사 재고 없음", nullable = true)
+        String rejectMemo,
+
+        @Schema(description = "취소 사유. 취소되지 않았거나 지점이 사유 없이 취소했으면 null", example = "중복 작성", nullable = true)
+        String cancelReason,
 
         @Schema(description = "SO 라인. 요청한 순서와 같음")
         List<Line> lines

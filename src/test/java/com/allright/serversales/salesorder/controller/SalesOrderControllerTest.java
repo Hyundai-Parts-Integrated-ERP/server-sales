@@ -3,9 +3,11 @@ package com.allright.serversales.salesorder.controller;
 import com.allright.serversales.global.config.ClockConfig;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
+import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -48,6 +51,9 @@ class SalesOrderControllerTest {
 
     @MockitoBean
     private WarehouseClient warehouseClient;
+
+    @MockitoBean
+    private StockClient stockClient;
 
     private SalesOrder orderTo(String toWarehouseCode) {
         SalesOrder order = SalesOrder.request("SO-2026-0012",
@@ -194,6 +200,98 @@ class SalesOrderControllerTest {
                         .param("sort", "note,asc")
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("KPI를 200으로 조회한다")
+    void getKpi_ok() throws Exception {
+        when(salesOrderRepository.countKpi(eq("WH-BR-001"), any()))
+                .thenReturn(new SalesOrderKpiCount(1, 2, 0));
+
+        mockMvc.perform(get(CREATE_URL + "/summary")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeCount").value(3))
+                .andExpect(jsonPath("$.approvedCount").value(2));
+    }
+
+    @Test
+    @DisplayName("본사가 승인하면 200과 APPROVED를 응답한다")
+    void approve_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/approve", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .header("X-Employee-Number", "HQ002"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andExpect(jsonPath("$.approvedBy").value("HQ002"));
+    }
+
+    @Test
+    @DisplayName("본사가 거절하면 200과 REJECTED, 거절 사유를 응답한다")
+    void reject_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reasonCode": "OUT_OF_STOCK", "memo": "본사 재고 없음"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.rejectReasonCode").value("OUT_OF_STOCK"))
+                .andExpect(jsonPath("$.rejectMemo").value("본사 재고 없음"));
+    }
+
+    @Test
+    @DisplayName("거절 사유 코드가 없으면 400 VALIDATION_ERROR를 응답한다")
+    void reject_withoutReasonCode_badRequest() throws Exception {
+        mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("지점이 본인 발주를 취소하면 200과 CANCELED, 취소 사유를 응답한다")
+    void cancel_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "중복 작성"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELED"))
+                .andExpect(jsonPath("$.cancelReason").value("중복 작성"));
+    }
+
+    @Test
+    @DisplayName("취소 사유가 500자를 넘으면 400 VALIDATION_ERROR를 응답한다")
+    void cancel_reasonTooLong_badRequest() throws Exception {
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\": \"" + "가".repeat(501) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
     }

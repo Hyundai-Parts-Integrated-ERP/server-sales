@@ -39,6 +39,15 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     }
 
     @Override
+    @GetMapping("/summary")
+    public SalesOrderKpiResponse getKpi(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.getKpi(tenancy);
+    }
+
+    @Override
     @GetMapping("/{soNumber}")
     public ResponseEntity<SalesOrderResponse> getDetail(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
@@ -46,6 +55,40 @@ public class SalesOrderController implements SalesOrderControllerDocs {
             @PathVariable String soNumber) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
         return ResponseEntity.ok(salesOrderService.getDetail(tenancy, soNumber));
+    }
+
+    @Override
+    @PostMapping("/{soNumber}/approve")
+    public SalesOrderResponse approve(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @PathVariable String soNumber) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.approve(tenancy, employeeNumber, soNumber);
+    }
+
+    @Override
+    @PostMapping("/{soNumber}/reject")
+    public SalesOrderResponse reject(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @PathVariable String soNumber,
+            @RequestBody SalesOrderRejectRequest request) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.reject(tenancy, soNumber, request);
+    }
+
+    @Override
+    @PostMapping("/{soNumber}/cancel")
+    public SalesOrderResponse cancel(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @PathVariable String soNumber,
+            @RequestBody SalesOrderCancelRequest request) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.cancel(tenancy, employeeNumber, soNumber, request);
     }
 
     @Override
