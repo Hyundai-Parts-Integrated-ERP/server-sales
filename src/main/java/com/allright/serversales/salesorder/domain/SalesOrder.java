@@ -76,6 +76,9 @@ public class SalesOrder {
     @Column(length = 200)
     private String rejectMemo;
 
+    @Column(length = 500)
+    private String cancelReason;
+
     @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL)
     @OrderBy("lineNo ASC")
     private List<SalesOrderLine> lines = new ArrayList<>();
@@ -130,6 +133,11 @@ public class SalesOrder {
         this.status = SalesOrderStatus.REJECTED;
         this.rejectReasonCode = reasonCode;
         this.rejectMemo = memo;
+    }
+
+    public void cancel(String reason) {
+        this.status = SalesOrderStatus.CANCELED;
+        this.cancelReason = reason;
     }
 
     // 도착 희망일이 지났는데 아직 도착 확인 전(APPROVED)이면 지연

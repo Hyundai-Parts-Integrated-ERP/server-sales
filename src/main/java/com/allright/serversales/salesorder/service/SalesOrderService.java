@@ -165,6 +165,46 @@ public class SalesOrderService {
         return toResponse(order);
     }
 
+    @Transactional
+    public SalesOrderResponse cancel(Tenancy tenancy, String employeeNumber, String soNumber,
+                                     SalesOrderCancelRequest request) {
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                // 지점은 자기 지점 발주만 볼 수 있으므로 범위 밖은 404 반환
+                .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))
+                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        if (tenancy.isBranch()) {
+            // 같은 지점이어도 남이 작성한 발주는 건드리지 못하게 함
+            if (!order.getRequestedBy().equals(employeeNumber)) {
+                throw new BusinessException(CommonErrorCode.FORBIDDEN);
+            }
+            // 승인된 발주는 예약된 재고를 풀어야 해서 본사만 취소 가능
+            if (order.getStatus() == SalesOrderStatus.APPROVED) {
+                throw new BusinessException(CommonErrorCode.FORBIDDEN);
+            }
+        }
+
+        // 이미 처리가 끝난 발주를 되돌리면 안 되므로 취소 가능한 상태만 통과시킴
+        if (order.getStatus() != SalesOrderStatus.REQUESTED && order.getStatus() != SalesOrderStatus.APPROVED) {
+            throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
+        }
+
+        // 본사 취소는 지점이 이유를 알 수 있어야 해서 사유가 있어야 함
+        if (tenancy.isHq() && (request.reason() == null || request.reason().isBlank())) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("reason",
+                            "본사가 취소할 때는 사유가 필요합니다.")));
+        }
+
+        // APPROVED만 예약한 재고가 있어 해제함. 해제가 실패하면 예외가 나가므로 상태는 APPROVED로 남음
+        if (order.getStatus() == SalesOrderStatus.APPROVED) {
+            stockClient.release(order, employeeNumber);
+        }
+        order.cancel(request.reason());
+
+        return toResponse(order);
+    }
+
     @Transactional(readOnly = true)
     public SalesOrderResponse getDetail(Tenancy tenancy, String soNumber) {
         SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
@@ -251,6 +291,7 @@ public class SalesOrderService {
                 order.getNote(),
                 order.getRejectReasonCode() == null ? null : order.getRejectReasonCode().name(),
                 order.getRejectMemo(),
+                order.getCancelReason(),
                 order.getLines().stream()
                         .map(l -> new SalesOrderResponse.Line(
                                 l.getLineNo(), l.getSku(), l.getNameSnapshot(),

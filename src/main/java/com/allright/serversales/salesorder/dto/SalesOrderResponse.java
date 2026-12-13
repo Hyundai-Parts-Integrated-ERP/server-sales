@@ -50,6 +50,9 @@ public record SalesOrderResponse(
         @Schema(description = "거절 메모. 없으면 null", example = "본사 재고 없음", nullable = true)
         String rejectMemo,
 
+        @Schema(description = "취소 사유. 취소되지 않았거나 지점이 사유 없이 취소했으면 null", example = "중복 작성", nullable = true)
+        String cancelReason,
+
         @Schema(description = "SO 라인. 요청한 순서와 같음")
         List<Line> lines
 ) {

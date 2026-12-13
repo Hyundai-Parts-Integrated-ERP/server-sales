@@ -263,4 +263,36 @@ class SalesOrderControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
     }
+
+    @Test
+    @DisplayName("지점이 본인 발주를 취소하면 200과 CANCELED, 취소 사유를 응답한다")
+    void cancel_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "중복 작성"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELED"))
+                .andExpect(jsonPath("$.cancelReason").value("중복 작성"));
+    }
+
+    @Test
+    @DisplayName("취소 사유가 500자를 넘으면 400 VALIDATION_ERROR를 응답한다")
+    void cancel_reasonTooLong_badRequest() throws Exception {
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\": \"" + "가".repeat(501) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
 }

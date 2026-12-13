@@ -21,16 +21,7 @@ public class StockClient {
     private final RestClient inventoryRestClient;
 
     public void reserve(SalesOrder order, String performedBy) {
-        // commandId를 SO 번호로 고정해야 재시도해도 재고가 한 번만 예약됨
-        ReserveRequest request = new ReserveRequest(
-                "SO_RESERVE:" + order.getSoNumber(),
-                "SALES_ORDER",
-                order.getSoNumber(),
-                performedBy,
-                order.getLines().stream()
-                        .map(line -> new Line(line.getSku(), order.getFromWarehouseCode(),
-                                line.getQuantity()))
-                        .toList());
+        StockCommandRequest request = buildRequest(order, "SO_RESERVE:", performedBy);
 
         try {
             inventoryRestClient.post()
@@ -52,8 +43,37 @@ public class StockClient {
         }
     }
 
-    private record ReserveRequest(String commandId, String sourceType, String sourceNo,
-                                  String performedBy, List<Line> lines) {}
+    public void release(SalesOrder order, String performedBy) {
+        StockCommandRequest request = buildRequest(order, "SO_RELEASE:", performedBy);
+
+        try {
+            inventoryRestClient.post()
+                    .uri("/internal/stocks/release")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(request)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientException e) {
+            // 해제는 재고 부족으로 거부되지 않으므로 모든 실패를 연동 오류로 처리함
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        }
+    }
+
+    // commandId를 SO 번호로 고정해야 재시도해도 재고가 한 번만 반영됨
+    private StockCommandRequest buildRequest(SalesOrder order, String commandPrefix, String performedBy) {
+        return new StockCommandRequest(
+                commandPrefix + order.getSoNumber(),
+                "SALES_ORDER",
+                order.getSoNumber(),
+                performedBy,
+                order.getLines().stream()
+                        .map(line -> new Line(line.getSku(), order.getFromWarehouseCode(),
+                                line.getQuantity()))
+                        .toList());
+    }
+
+    private record StockCommandRequest(String commandId, String sourceType, String sourceNo,
+                                       String performedBy, List<Line> lines) {}
 
     private record Line(String sku, String warehouseCode, int quantity) {}
 
