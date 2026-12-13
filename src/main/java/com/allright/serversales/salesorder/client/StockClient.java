@@ -59,6 +59,36 @@ public class StockClient {
         }
     }
 
+    // 조회만 하므로 commandId 없이 호출함. 재고 행이 없는 SKU도 Inventory가 0으로 채워 돌려줌
+    public List<StockAvailability> findAvailability(String warehouseCode, List<String> skus) {
+        try {
+            AvailabilityResponse response = inventoryRestClient.post()
+                    .uri("/internal/stocks/availability")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new AvailabilityRequest(warehouseCode, skus))
+                    .retrieve()
+                    .body(AvailabilityResponse.class);
+
+            // 본문이 없으면 재고를 알 수 없으므로 0으로 보여주지 않고 장애로 처리함
+            if (response == null || response.stocks() == null) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
+            return response.stocks();
+        } catch (HttpClientErrorException e) {
+            // 본사가 직접 고를 수 있는 창고 값 문제만 구분해서 알림. 나머지 4xx는 우리 쪽 요청 오류라 연동 오류로 처리함
+            InventoryError error = e.getResponseBodyAs(InventoryError.class);
+            if (error != null && "WAREHOUSE_NOT_FOUND".equals(error.code())) {
+                throw new BusinessException(SalesOrderErrorCode.WAREHOUSE_NOT_FOUND);
+            }
+            if (error != null && "INACTIVE_WAREHOUSE".equals(error.code())) {
+                throw new BusinessException(SalesOrderErrorCode.INACTIVE_WAREHOUSE);
+            }
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        } catch (RestClientException e) {
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        }
+    }
+
     // commandId를 SO 번호로 고정해야 재시도해도 재고가 한 번만 반영됨
     private StockCommandRequest buildRequest(SalesOrder order, String commandPrefix, String performedBy) {
         return new StockCommandRequest(
@@ -73,9 +103,18 @@ public class StockClient {
     }
 
     private record StockCommandRequest(String commandId, String sourceType, String sourceNo,
-                                       String performedBy, List<Line> lines) {}
+                                       String performedBy, List<Line> lines) {
+    }
 
-    private record Line(String sku, String warehouseCode, int quantity) {}
+    private record Line(String sku, String warehouseCode, int quantity) {
+    }
 
-    private record InventoryError(String code, List<ErrorResponse.FieldViolation> errors) {}
+    private record AvailabilityRequest(String warehouseCode, List<String> skus) {
+    }
+
+    private record AvailabilityResponse(List<StockAvailability> stocks) {
+    }
+
+    private record InventoryError(String code, List<ErrorResponse.FieldViolation> errors) {
+    }
 }

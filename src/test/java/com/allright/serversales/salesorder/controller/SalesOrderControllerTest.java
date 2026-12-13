@@ -3,6 +3,7 @@ package com.allright.serversales.salesorder.controller;
 import com.allright.serversales.global.config.ClockConfig;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockAvailability;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
@@ -294,5 +295,35 @@ class SalesOrderControllerTest {
                         .content("{\"reason\": \"" + "가".repeat(501) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("본사가 창고를 지정해 가용 재고를 조회하면 200과 라인별 재고를 응답한다")
+    void getAvailability_hq_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+        when(stockClient.findAvailability("WH-HQ-002", List.of("OIL-FLT-001")))
+                .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 5, 4, 1)));
+
+        mockMvc.perform(get(URL + "/availability", "SO-2026-0012")
+                        .param("warehouseCode", "WH-HQ-002")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.warehouseCode").value("WH-HQ-002"))
+                .andExpect(jsonPath("$.asOf").isString())
+                .andExpect(jsonPath("$.lines[0].sku").value("OIL-FLT-001"))
+                .andExpect(jsonPath("$.lines[0].availableQuantity").value(1))
+                .andExpect(jsonPath("$.lines[0].shortageQuantity").value(1));
+    }
+
+    @Test
+    @DisplayName("지점이 가용 재고를 조회하면 403을 응답한다")
+    void getAvailability_branch_forbidden() throws Exception {
+        mockMvc.perform(get(URL + "/availability", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
     }
 }

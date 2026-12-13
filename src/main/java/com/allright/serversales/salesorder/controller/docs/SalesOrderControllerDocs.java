@@ -4,6 +4,7 @@ import com.allright.serversales.global.exception.ErrorResponse;
 import com.allright.serversales.global.response.PageResponse;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.SalesOrderAvailabilityResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderCancelRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
@@ -285,6 +286,120 @@ public interface SalesOrderControllerDocs {
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber);
+
+    @Operation(summary = "발주 요청 가용 재고",
+            description = """
+            본사가 승인 전에 발주 요청(SO)의 라인별 출고 창고 재고를 조회함
+            - 본사(`HQ`)만 조회 가능함
+            - `warehouseCode`를 생략하면 SO에 저장된 출고 창고(요청 지점의 담당 창고) 기준임
+            - `warehouseCode`를 보내면 그 창고 기준으로 조회함
+            - 재고는 Inventory에서 가져오고, 가용 재고(`availableQuantity`)는 현재고에서 예약 재고를 뺀 값임
+            - 부족 수량(`shortageQuantity`)은 요청 수량에서 가용 재고를 뺀 값이고 0보다 작으면 0임
+            - 조회 시점(`asOf`)의 값일 뿐이라 승인할 때 가용 재고를 다시 검증함
+            - SO 상태는 검사하지 않음
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderAvailabilityResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "- `INACTIVE_WAREHOUSE`: `warehouseCode`로 지정한 창고가 비활성인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "INACTIVE_WAREHOUSE", value = """
+                                    {
+                                        "code": "INACTIVE_WAREHOUSE",
+                                        "message": "비활성 창고입니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 본사(`HQ`)가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = """
+                            - `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없는 경우
+                            - `WAREHOUSE_NOT_FOUND`: `warehouseCode`로 지정한 창고가 없는 경우
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """),
+                                    @ExampleObject(name = "WAREHOUSE_NOT_FOUND", value = """
+                                    {
+                                        "code": "WAREHOUSE_NOT_FOUND",
+                                        "message": "창고를 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "- `UPSTREAM_UNAVAILABLE`: Inventory에 연결할 수 없거나, 응답에 라인의 재고가 빠져 있거나, 예상하지 못한 오류로 실패한 경우. 같은 요청을 다시 보내도 됨",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UPSTREAM_UNAVAILABLE", value = """
+                                    {
+                                        "code": "UPSTREAM_UNAVAILABLE",
+                                        "message": "연동 서비스에 일시적으로 연결할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderAvailabilityResponse getAvailability(
+            @Parameter(description = "소속 유형. `HQ`만 조회 가능함. Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber,
+
+            @Parameter(description = "조회할 창고 코드. 생략하면 SO의 출고 창고 기준임. 존재하는 활성 창고여야 함", example = "WH-HQ-001")
+            String warehouseCode);
 
     @Operation(summary = "발주 요청 승인",
             description = """
