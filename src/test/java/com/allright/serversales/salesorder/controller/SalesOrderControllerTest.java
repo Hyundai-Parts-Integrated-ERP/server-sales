@@ -28,6 +28,7 @@ import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -325,5 +326,37 @@ class SalesOrderControllerTest {
                         .header("X-Tenancy-Code", "WH-BR-001"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
+
+    @Test
+    @DisplayName("지점이 APPROVED 발주의 도착을 확인하면 200과 RECEIVED를 응답하고 재고를 옮긴다")
+    void receive_ok() throws Exception {
+        SalesOrder order = orderTo("WH-BR-001");
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        mockMvc.perform(post(URL + "/receive", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RECEIVED"));
+
+        verify(stockClient).shipReserved(any(), eq("BR003"));
+        verify(stockClient).increase(any(), eq("BR003"));
+    }
+
+    @Test
+    @DisplayName("APPROVED가 아닌 발주의 도착을 확인하면 409를 응답한다")
+    void receive_notApproved_conflict() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/receive", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_STATUS_TRANSITION"));
     }
 }
