@@ -18,10 +18,15 @@ import java.util.List;
 @RequiredArgsConstructor
 public class StockClient {
 
+    private static final String SO_RESERVE = "SO_RESERVE:";
+    private static final String SO_RELEASE = "SO_RELEASE:";
+    private static final String SO_SHIPMENT = "SO_SHIPMENT:";
+    private static final String SO_RECEIPT = "SO_RECEIPT:";
+
     private final RestClient inventoryRestClient;
 
     public void reserve(SalesOrder order, String performedBy) {
-        StockCommandRequest request = buildRequest(order, "SO_RESERVE:", performedBy);
+        StockCommandRequest request = buildRequest(order, SO_RESERVE, order.getFromWarehouseCode(), performedBy);
 
         try {
             inventoryRestClient.post()
@@ -44,7 +49,7 @@ public class StockClient {
     }
 
     public void release(SalesOrder order, String performedBy) {
-        StockCommandRequest request = buildRequest(order, "SO_RELEASE:", performedBy);
+        StockCommandRequest request = buildRequest(order, SO_RELEASE, order.getFromWarehouseCode(), performedBy);
 
         try {
             inventoryRestClient.post()
@@ -58,6 +63,42 @@ public class StockClient {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
         }
     }
+
+    // commandId가 SO 번호로 고정이라 재시도해도 차감이 한 번만 반영됨
+    public void shipReserved(SalesOrder order, String performedBy) {
+        StockCommandRequest request = buildRequest(order, SO_SHIPMENT, order.getFromWarehouseCode(), performedBy);
+
+        try {
+            inventoryRestClient.post()
+                    .uri("/internal/stocks/ship-reserved")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(request)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientException e) {
+            // 예약이 이미 승인 때 확보되어 있어 재고 부족을 사용자에게 알릴 일이 없으므로 모든 실패를 연동 오류로 처리함
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        }
+    }
+
+    // 도착 지점 창고로 들어가므로 출고 창고가 아니라 toWarehouseCode를 넘김. commandId가 고정이라 재시도해도 한 번만 반영됨
+    public void increase(SalesOrder order, String performedBy) {
+        StockCommandRequest request = buildRequest(order, SO_RECEIPT, order.getToWarehouseCode(),
+                performedBy);
+
+        try {
+            inventoryRestClient.post()
+                    .uri("/internal/stocks/increase")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(request)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientException e) {
+            // 증가는 재고 부족이 없으므로 모든 실패를 연동 오류로 처리함
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        }
+    }
+
 
     // 조회만 하므로 commandId 없이 호출함. 재고 행이 없는 SKU도 Inventory가 0으로 채워 돌려줌
     public List<StockAvailability> findAvailability(String warehouseCode, List<String> skus) {
@@ -90,15 +131,15 @@ public class StockClient {
     }
 
     // commandId를 SO 번호로 고정해야 재시도해도 재고가 한 번만 반영됨
-    private StockCommandRequest buildRequest(SalesOrder order, String commandPrefix, String performedBy) {
+    private StockCommandRequest buildRequest(SalesOrder order, String commandPrefix,
+                                             String warehouseCode, String performedBy) {
         return new StockCommandRequest(
                 commandPrefix + order.getSoNumber(),
                 "SALES_ORDER",
                 order.getSoNumber(),
                 performedBy,
                 order.getLines().stream()
-                        .map(line -> new Line(line.getSku(), order.getFromWarehouseCode(),
-                                line.getQuantity()))
+                        .map(line -> new Line(line.getSku(), warehouseCode, line.getQuantity()))
                         .toList());
     }
 

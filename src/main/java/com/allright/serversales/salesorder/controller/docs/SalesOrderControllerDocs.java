@@ -774,6 +774,122 @@ public interface SalesOrderControllerDocs {
             @Valid
             SalesOrderCancelRequest request);
 
+    @Operation(summary = "발주 도착 입고 확인",
+            description = """
+            지점이 승인된 발주 요청(SO)의 도착을 확인하고 재고를 옮김
+            - 요청한 지점(`BRANCH`)만 가능하고 본사(`HQ`)는 403 `FORBIDDEN`임
+            - `APPROVED` SO만 가능함. 다른 지점의 SO는 없는 것으로 보고 404를 응답함
+            - 요청 본문이 없고 승인 수량 전체를 받은 것으로 처리함. 수량 차이 기록은 지원하지 않음
+            - Inventory에 출고 창고의 현재고와 예약 차감을 먼저 요청하고, 이어서 지점 창고의 현재고 증가를 요청함. 둘 다 성공하면 `RECEIVED`로 바꿈
+            - Inventory 요청은 SO 번호로 고정한 명령 ID를 쓰므로 실패 후 같은 요청을 다시 보내도 재고가 한 번만 반영됨
+            - 어느 쪽 요청이든 실패하면 상태는 `APPROVED`로 유지됨
+            - `X-Employee-Number`는 재고 이동의 처리자로 전달됨
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "입고 확인 성공. 상태는 `RECEIVED`임",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = SalesOrderResponse.class))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 본사가 입고를 확인하는 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "404",
+                    description = "- `SALES_ORDER_NOT_FOUND`: 해당 번호의 SO가 없거나 다른 지점의 SO인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "SALES_ORDER_NOT_FOUND", value = """
+                                    {
+                                        "code": "SALES_ORDER_NOT_FOUND",
+                                        "message": "발주 요청을 찾을 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "409",
+                    description = """
+                            - `INVALID_STATUS_TRANSITION`: SO가 `APPROVED` 상태가 아닌 경우
+                            - `CONCURRENT_MODIFICATION`: 같은 SO를 다른 요청이 먼저 처리해 저장이 충돌한 경우. SO를 다시 조회한 뒤 재시도해야 함
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "INVALID_STATUS_TRANSITION", value = """
+                                    {
+                                        "code": "INVALID_STATUS_TRANSITION",
+                                        "message": "현재 상태에서는 처리할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """),
+                                    @ExampleObject(name = "CONCURRENT_MODIFICATION", value = """
+                                    {
+                                        "code": "CONCURRENT_MODIFICATION",
+                                        "message": "다른 요청이 처리 중입니다. 잠시 후 다시 시도해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "- `UPSTREAM_UNAVAILABLE`: 출고 창고 차감 또는 지점 재고 증가 요청이 Inventory 연결 실패 등으로 실패한 경우. 상태는 `APPROVED`로 유지되며 같은 요청을 다시 보내도 됨",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UPSTREAM_UNAVAILABLE", value = """
+                                    {
+                                        "code": "UPSTREAM_UNAVAILABLE",
+                                        "message": "연동 서비스에 일시적으로 연결할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    SalesOrderResponse receive(
+            @Parameter(description = "소속 유형. `BRANCH`만 가능함. Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 자기 지점 창고 코드. Gateway가 채움", example = "WH-BR-001")
+            String tenancyCode,
+
+            @Parameter(description = "입고를 확인하는 사람의 사원번호. 필수이고 30자 이하임. 재고 이동의 처리자로 전달됨. Gateway가 채움",
+                    example = "BR003")
+            @NotBlank @Size(max = 30)
+            String employeeNumber,
+
+            @Parameter(description = "SO 번호", example = "SO-2026-0012")
+            String soNumber);
+
     @Operation(summary = "발주 요청 목록",
             description = """
             조건에 맞는 발주 요청(SO)을 페이지로 조회함

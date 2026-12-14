@@ -27,6 +27,8 @@ class StockClientTest {
 
     private static final String RESERVE_URL = "http://inventory/internal/stocks/reserve";
     private static final String RELEASE_URL = "http://inventory/internal/stocks/release";
+    private static final String SHIP_RESERVED_URL = "http://inventory/internal/stocks/ship-reserved";
+    private static final String INCREASE_URL = "http://inventory/internal/stocks/increase";
     private static final String AVAILABILITY_URL = "http://inventory/internal/stocks/availability";
 
     private MockRestServiceServer server;
@@ -108,6 +110,40 @@ class StockClientTest {
                 .andRespond(withSuccess("{\"stocks\":[]}", MediaType.APPLICATION_JSON));
 
         stockClient.release(order(), "HQ002");
+
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("SO 번호로 고정한 commandId와 출고 창고로 예약분 출고를 요청한다")
+    void shipReserved_sendsFixedCommandIdAndFromWarehouse() {
+        server.expect(requestTo(SHIP_RESERVED_URL))
+                .andExpect(jsonPath("$.commandId").value("SO_SHIPMENT:SO-2026-0012"))
+                .andExpect(jsonPath("$.sourceType").value("SALES_ORDER"))
+                .andExpect(jsonPath("$.performedBy").value("BR003"))
+                .andExpect(jsonPath("$.lines[0].sku").value("OIL-FLT-001"))
+                .andExpect(jsonPath("$.lines[0].warehouseCode").value("WH-HQ-001"))
+                .andExpect(jsonPath("$.lines[0].quantity").value(2))
+                .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
+
+        stockClient.shipReserved(order(), "BR003");
+
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("SO 번호로 고정한 commandId와 도착 지점 창고로 재고 증가를 요청한다")
+    void increase_sendsFixedCommandIdAndToWarehouse() {
+        server.expect(requestTo(INCREASE_URL))
+                .andExpect(jsonPath("$.commandId").value("SO_RECEIPT:SO-2026-0012"))
+                .andExpect(jsonPath("$.sourceType").value("SALES_ORDER"))
+                .andExpect(jsonPath("$.performedBy").value("BR003"))
+                .andExpect(jsonPath("$.lines[0].sku").value("OIL-FLT-001"))
+                .andExpect(jsonPath("$.lines[0].warehouseCode").value("WH-BR-001"))
+                .andExpect(jsonPath("$.lines[0].quantity").value(2))
+                .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
+
+        stockClient.increase(order(), "BR003");
 
         server.verify();
     }

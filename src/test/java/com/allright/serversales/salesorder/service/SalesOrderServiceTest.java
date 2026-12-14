@@ -30,6 +30,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -842,5 +843,80 @@ class SalesOrderServiceTest {
                         .isEqualTo(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
 
         verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("지점이 APPROVED 발주의 도착을 확인하면 RECEIVED로 바꾼다")
+    void receive_branchApproved_received() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012");
+
+        assertThat(response.status()).isEqualTo("RECEIVED");
+        // 출고 창고 차감이 먼저, 지점 증가가 나중이어야 함
+        InOrder inOrder = inOrder(stockClient);
+        inOrder.verify(stockClient).shipReserved(order, EMPLOYEE_NUMBER);
+        inOrder.verify(stockClient).increase(order, EMPLOYEE_NUMBER);
+    }
+
+    @Test
+    @DisplayName("지점 재고 증가에 실패하면 APPROVED 상태를 유지한다")
+    void receive_increaseFails_keepsApproved() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
+                .when(stockClient).increase(order, EMPLOYEE_NUMBER);
+
+        assertThatThrownBy(() -> salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("출고 창고 차감에 실패하면 APPROVED 상태를 유지한다")
+    void receive_shipReservedFails_keepsApproved() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
+                .when(stockClient).shipReserved(order, EMPLOYEE_NUMBER);
+
+        assertThatThrownBy(() -> salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("본사는 도착을 확인할 수 없다")
+    void receive_hq_forbidden() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.receive(HQ, "HQ001", "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("APPROVED가 아닌 발주는 도착을 확인할 수 없다")
+    void receive_notApproved_invalidStatusTransition() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
     }
 }

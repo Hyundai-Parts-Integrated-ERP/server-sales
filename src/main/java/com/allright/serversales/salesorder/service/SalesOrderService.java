@@ -210,6 +210,34 @@ public class SalesOrderService {
         return toResponse(order);
     }
 
+    @Transactional
+    public SalesOrderResponse receive(Tenancy tenancy, String employeeNumber, String soNumber) {
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                // 다른 지점 발주는 존재 여부도 알 수 없게 404 반환
+                .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))
+                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        // 도착 확인은 물건을 받은 지점의 일이라 본사는 할 수 없음
+        if (!tenancy.isBranch()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        // 승인되어 예약된 발주만 도착할 수 있음
+        if (order.getStatus() != SalesOrderStatus.APPROVED) {
+            throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
+        }
+
+        // Inventory가 먼저 성공해야 발주를 닫음. 실패하면 예외가 나가 APPROVED로 남고 재시도 할 수 있음
+        stockClient.shipReserved(order, employeeNumber);
+
+        // 여기서 실패해도 재시도하면 shipReserved는 같은 commandId라 다시 차감되지 않고 증가만 이어서 처리됨
+        stockClient.increase(order, employeeNumber);
+
+        order.receive();
+
+        return toResponse(order);
+    }
+
     @Transactional(readOnly = true)
     public SalesOrderAvailabilityResponse getAvailability(Tenancy tenancy, String soNumber,
                                                           String warehouseCode) {
