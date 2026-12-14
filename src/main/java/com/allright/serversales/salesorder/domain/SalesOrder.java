@@ -140,6 +140,11 @@ public class SalesOrder {
         this.cancelReason = reason;
     }
 
+    // 도착 확인으로 발주를 닫음. 재고 이동은 서비스가 먼저 끝낸 뒤에 호출함
+    public void receive() {
+        this.status = SalesOrderStatus.RECEIVED;
+    }
+
     // 도착 희망일이 지났는데 아직 도착 확인 전(APPROVED)이면 지연
     public boolean isDelayed(LocalDate today) {
         return status == SalesOrderStatus.APPROVED && desiredDate.isBefore(today);
