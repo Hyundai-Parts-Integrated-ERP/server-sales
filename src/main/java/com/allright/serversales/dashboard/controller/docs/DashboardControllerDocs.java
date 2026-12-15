@@ -1,6 +1,8 @@
 package com.allright.serversales.dashboard.controller.docs;
 
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.dto.DashboardTodoType;
+import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
 import com.allright.serversales.global.exception.ErrorResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -12,7 +14,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
 
-@Tag(name = "Dashboard", description = "본사 대시보드 KPI 조회")
+@Tag(name = "Dashboard", description = "본사 대시보드 KPI · 할 일 목록 조회")
 public interface DashboardControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -125,4 +127,133 @@ public interface DashboardControllerDocs {
 
             @Parameter(description = "사용자 역할. Procurement 호출에 그대로 전달함. Gateway가 채움", example = "HQ_MANAGER")
             String role);
+
+    @Operation(summary = "본사 대시보드 할 일 목록",
+            description = """
+            본사 대시보드 하단의 할 일 3탭(승인 대기, 입고 대기, 지연)을 조회함
+            - 본사(`HQ`)만 조회 가능하고 지점(`BRANCH`)은 403 `FORBIDDEN`임
+            - `approvalPending`은 `REQUESTED` 발주를 요청일 최신순으로, `receiptPending`은 `APPROVED` 발주를 승인일 최신순으로 각각 최대 7건 담음
+            - `delayed`는 도착 희망일이 오늘보다 이전인 `APPROVED` 발주와 도착 예정일이 오늘보다 이전인 `CONFIRMED` 구매 주문을 합쳐 지연 일수가 큰 순서로 최대 7건 담음
+            - 구매 주문은 작성일 기준 오늘 포함 365일 안의 건만 확인함
+            - `type`을 생략하면 3탭을 모두 담고, 보내면 그 탭만 계산하며 나머지 탭은 `null`임
+            - `branchName`과 발주 지연의 `counterpart`는 Inventory 창고 조회로 채우며 실패하면 `null`임
+            - Inventory나 Procurement 호출이 실패해도 200으로 응답하고, 실패한 서비스 이름을 `unavailableServices`에 넣음. Procurement가 실패하면 지연 탭에는 발주만 담김
+            - `X-User-Role`은 Procurement 호출에 그대로 전달함
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = DashboardTodosResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "3탭 전체", value = """
+                                            {
+                                                "approvalPending": [
+                                                    {
+                                                        "soNumber": "SO-2026-0012",
+                                                        "toWarehouseCode": "WH-BR-001",
+                                                        "branchName": "강남점",
+                                                        "summary": "오일 필터 외 1건",
+                                                        "date": "2026-12-08"
+                                                    }
+                                                ],
+                                                "receiptPending": [
+                                                    {
+                                                        "soNumber": "SO-2026-0015",
+                                                        "toWarehouseCode": "WH-BR-002",
+                                                        "branchName": "서초점",
+                                                        "summary": "브레이크 패드",
+                                                        "date": "2026-12-10"
+                                                    }
+                                                ],
+                                                "delayed": [
+                                                    {
+                                                        "type": "PURCHASE_ORDER",
+                                                        "no": "PO-2026-0003",
+                                                        "counterpart": "한빛상사",
+                                                        "delayDays": 7
+                                                    },
+                                                    {
+                                                        "type": "SALES_ORDER",
+                                                        "no": "SO-2026-0009",
+                                                        "counterpart": "강남점",
+                                                        "delayDays": 3
+                                                    }
+                                                ],
+                                                "unavailableServices": []
+                                            }
+                                            """),
+                                    @ExampleObject(name = "type=DELAYED", value = """
+                                            {
+                                                "approvalPending": null,
+                                                "receiptPending": null,
+                                                "delayed": [
+                                                    {
+                                                        "type": "SALES_ORDER",
+                                                        "no": "SO-2026-0009",
+                                                        "counterpart": "강남점",
+                                                        "delayDays": 3
+                                                    }
+                                                ],
+                                                "unavailableServices": ["procurement"]
+                                            }
+                                            """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "- `VALIDATION_ERROR`: `X-User-Role` 헤더가 없거나 `type`이 정의되지 않은 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                    {
+                                        "code": "VALIDATION_ERROR",
+                                        "message": "입력값을 확인해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 본사(`HQ`)가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    DashboardTodosResponse getTodos(
+            @Parameter(description = "소속 유형. `HQ`만 조회 가능함. Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "사용자 역할. Procurement 호출에 그대로 전달함. Gateway가 채움", example = "HQ_MANAGER")
+            String role,
+
+            @Parameter(description = "조회할 탭. 생략하면 3탭 전부 조회하고, 보내면 그 탭만 채우고 나머지는 null임", example = "DELAYED")
+            DashboardTodoType type);
 }

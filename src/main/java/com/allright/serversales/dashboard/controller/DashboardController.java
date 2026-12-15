@@ -2,6 +2,8 @@ package com.allright.serversales.dashboard.controller;
 
 import com.allright.serversales.dashboard.controller.docs.DashboardControllerDocs;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.dto.DashboardTodoType;
+import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
 import com.allright.serversales.dashboard.service.DashboardService;
 import com.allright.serversales.global.auth.AuthHeaders;
 import com.allright.serversales.global.auth.Tenancy;
@@ -9,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -28,5 +31,17 @@ public class DashboardController implements DashboardControllerDocs {
         // 소속 헤더가 없으면 Tenancy.of가 401로 처리함
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
         return dashboardService.getSummary(tenancy, role);
+    }
+
+    @Override
+    @GetMapping("/todos")
+    public DashboardTodosResponse getTodos(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            // Procurement 호출에 그대로 전달함
+            @RequestHeader(AuthHeaders.ROLE) String role,
+            @RequestParam(required = false) DashboardTodoType type) {
+        // 소속 헤더가 없으면 Tenancy.of가 401로 처리함
+        return dashboardService.getTodos(Tenancy.of(tenancyType, tenancyCode), role, type);
     }
 }
