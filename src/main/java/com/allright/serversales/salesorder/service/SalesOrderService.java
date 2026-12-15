@@ -354,6 +354,12 @@ public class SalesOrderService {
                 salesOrderRepository.countKpi(toWarehouseCode, LocalDate.now(clock)));
     }
 
+    public SalesOrderKpiResponse getBranchKpi(String branchCode) {
+        // 내부 호출에는 소속 헤더가 없어 요청한 지점 창고가 곧 집계 범위임
+        return SalesOrderKpiResponse.from(
+                salesOrderRepository.countKpi(branchCode, LocalDate.now(clock)));
+    }
+
     private SalesOrderResponse toResponse(SalesOrder order) {
         return new SalesOrderResponse(
                 order.getSoNumber(),
