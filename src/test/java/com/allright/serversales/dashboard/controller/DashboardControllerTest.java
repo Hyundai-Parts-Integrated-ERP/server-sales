@@ -1,6 +1,8 @@
 package com.allright.serversales.dashboard.controller;
 
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.dto.DashboardTodoType;
+import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
 import com.allright.serversales.dashboard.service.DashboardService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -9,11 +11,13 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -23,6 +27,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DashboardControllerTest {
 
     private static final String SUMMARY_URL = "/api/v1/sales/dashboard/summary";
+    private static final String TODOS_URL = "/api/v1/sales/dashboard/todos";
 
     @Autowired
     private MockMvc mockMvc;
@@ -49,5 +54,63 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.sales.requestedCount").value(1))
                 .andExpect(jsonPath("$.sales.approvedCount").value(2))
                 .andExpect(jsonPath("$.unavailableServices").isEmpty());
+    }
+
+    @Test
+    @DisplayName("본사 소속 헤더로 할 일 목록을 요청하면 승인 대기, 입고 대기, 지연 탭을 200으로 응답한다")
+    void getTodos_hq_ok() throws Exception {
+        when(dashboardService.getTodos(any(), eq("HQ_MANAGER"), isNull())).thenReturn(new DashboardTodosResponse(
+                List.of(new DashboardTodosResponse.SalesOrderTodo(
+                        "SO-2026-0012", "WH-BR-001", "강남점", "오일 필터 외 1건", LocalDate.of(2026, 12, 8))),
+                List.of(new DashboardTodosResponse.SalesOrderTodo(
+                        "SO-2026-0015", "WH-BR-002", "서초점", "브레이크 패드", LocalDate.of(2026, 12, 10))),
+                List.of(new DashboardTodosResponse.DelayedTodo(
+                        DashboardTodosResponse.DelayedType.SALES_ORDER, "SO-2026-0009", "강남점", 3)),
+                List.of()));
+
+        mockMvc.perform(get(TODOS_URL)
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .header("X-User-Role", "HQ_MANAGER"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalPending[0].soNumber").value("SO-2026-0012"))
+                .andExpect(jsonPath("$.approvalPending[0].toWarehouseCode").value("WH-BR-001"))
+                .andExpect(jsonPath("$.approvalPending[0].branchName").value("강남점"))
+                .andExpect(jsonPath("$.approvalPending[0].summary").value("오일 필터 외 1건"))
+                .andExpect(jsonPath("$.approvalPending[0].date").value("2026-12-08"))
+                .andExpect(jsonPath("$.receiptPending[0].soNumber").value("SO-2026-0015"))
+                .andExpect(jsonPath("$.receiptPending[0].date").value("2026-12-10"))
+                .andExpect(jsonPath("$.delayed[0].type").value("SALES_ORDER"))
+                .andExpect(jsonPath("$.delayed[0].no").value("SO-2026-0009"))
+                .andExpect(jsonPath("$.delayed[0].counterpart").value("강남점"))
+                .andExpect(jsonPath("$.delayed[0].delayDays").value(3))
+                .andExpect(jsonPath("$.unavailableServices").isEmpty());
+    }
+
+    @Test
+    @DisplayName("type 쿼리를 보내면 그 값을 서비스에 넘기고 요청하지 않은 탭은 null로 응답한다")
+    void getTodos_typeParam_passedToService() throws Exception {
+        when(dashboardService.getTodos(any(), eq("HQ_MANAGER"), eq(DashboardTodoType.DELAYED)))
+                .thenReturn(new DashboardTodosResponse(null, null, List.of(), List.of()));
+
+        mockMvc.perform(get(TODOS_URL)
+                        .param("type", "DELAYED")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .header("X-User-Role", "HQ_MANAGER"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalPending").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.delayed").isEmpty());
+    }
+
+    @Test
+    @DisplayName("type이 정의되지 않은 값이면 400으로 응답한다")
+    void getTodos_unknownType_badRequest() throws Exception {
+        mockMvc.perform(get(TODOS_URL)
+                        .param("type", "UNKNOWN")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .header("X-User-Role", "HQ_MANAGER"))
+                .andExpect(status().isBadRequest());
     }
 }
