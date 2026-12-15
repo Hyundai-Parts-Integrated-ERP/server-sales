@@ -473,6 +473,17 @@ class SalesOrderServiceTest {
         assertThat(response.activeCount()).isEqualTo(9);
     }
 
+    @Test
+    @DisplayName("내부 KPI는 요청한 지점 창고만 집계한다")
+    void getBranchKpi_countsRequestedBranchOnly() {
+        when(salesOrderRepository.countKpi("WH-BR-001", LocalDate.of(2026, 12, 8)))
+                .thenReturn(new SalesOrderKpiCount(1, 2, 1));
+
+        SalesOrderKpiResponse response = salesOrderService.getBranchKpi("WH-BR-001");
+
+        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1));
+    }
+
     private static final Tenancy HQ = new Tenancy("HQ", "HQ");
 
     private SalesOrder requestedOrder() {
