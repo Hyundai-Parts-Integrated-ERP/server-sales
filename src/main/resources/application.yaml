@@ -1,5 +1,7 @@
 inventory:
   url: ${INVENTORY_SERVICE_URL:http://localhost:8083}
+procurement:
+  url: ${PROCUREMENT_SERVICE_URL:http://localhost:8084}
 
 spring:
   application:
