@@ -14,6 +14,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -94,5 +95,81 @@ class SalesOrderRepositoryTest {
 
         assertThatThrownBy(() -> salesOrderRepository.saveAndFlush(loaded))
                 .isInstanceOf(ObjectOptimisticLockingFailureException.class);
+    }
+
+    @Test
+    @DisplayName("상태별 최신 목록은 요청일이 늦은 순서로 7건만 가져온다")
+    void findTop7ByStatus_latestFirstAndLimited() {
+        // 로컬 DB에 남은 데이터보다 항상 가장 최신이 되도록 먼 미래 날짜를 씀
+        LocalDate base = LocalDate.of(2099, 1, 1);
+        for (int day = 0; day < 8; day++) {
+            SalesOrder order = SalesOrder.request("SO-TEST-T" + day, "WH-HQ-001", BRANCH_A,
+                    base.plusDays(day), SalesOrderPriority.NORMAL, base.plusDays(day + 3),
+                    "BR003", null, "top7-test-" + day, "hash");
+            salesOrderRepository.save(order);
+        }
+        // 상태가 다른 발주는 더 최신이어도 섞이지 않아야 함
+        SalesOrder approved = SalesOrder.request("SO-TEST-T8", "WH-HQ-001", BRANCH_A,
+                base.plusDays(9), SalesOrderPriority.NORMAL, base.plusDays(12),
+                "BR003", null, "top7-test-8", "hash");
+        ReflectionTestUtils.setField(approved, "status", SalesOrderStatus.APPROVED);
+        salesOrderRepository.save(approved);
+
+        List<SalesOrder> result =
+                salesOrderRepository.findTop7ByStatusOrderByRequestedAtDescIdDesc(SalesOrderStatus.REQUESTED);
+
+        assertThat(result).extracting(SalesOrder::getSoNumber)
+                .containsExactly("SO-TEST-T7", "SO-TEST-T6", "SO-TEST-T5", "SO-TEST-T4",
+                        "SO-TEST-T3", "SO-TEST-T2", "SO-TEST-T1");
+    }
+
+    @Test
+    @DisplayName("입고 대기 목록은 APPROVED만 승인일이 늦은 순서로 가져온다")
+    void findTop7ByStatusApproved_orderedByApprovedAt() {
+        // 로컬 DB에 남은 데이터보다 항상 가장 최신이 되도록 먼 미래 날짜를 씀
+        LocalDate base = LocalDate.of(2099, 1, 1);
+        // 저장 순서와 승인일 순서를 다르게 해서 정렬 기준이 승인일임을 확인함
+        for (int day : new int[]{2, 3, 1}) {
+            SalesOrder order = SalesOrder.request("SO-TEST-A" + day, "WH-HQ-001", BRANCH_A,
+                    TODAY, SalesOrderPriority.NORMAL, TODAY.plusDays(3),
+                    "BR003", null, "approved-top7-" + day, "hash");
+            order.approve("HQ001", base.plusDays(day));
+            salesOrderRepository.save(order);
+        }
+
+        List<SalesOrder> result =
+                salesOrderRepository.findTop7ByStatusOrderByApprovedAtDescIdDesc(SalesOrderStatus.APPROVED);
+
+        // 로컬 DB의 기존 APPROVED 발주가 뒤에 올 수 있어 앞 3건만 비교함
+        assertThat(result).extracting(SalesOrder::getSoNumber)
+                .startsWith("SO-TEST-A3", "SO-TEST-A2", "SO-TEST-A1");
+    }
+
+    @Test
+    @DisplayName("지연 목록은 도착 희망일이 오늘보다 이전인 APPROVED만 가장 오래 지난 순서로 가져온다")
+    void findTop7ByStatusApprovedAndDesiredDateBefore_oldestFirst() {
+        // 로컬 DB의 기존 지연 발주보다 항상 먼저 오도록 아주 오래된 날짜를 씀
+        LocalDate base = LocalDate.of(1999, 1, 1);
+        // 저장 순서와 희망일 순서를 다르게 해서 정렬 기준이 희망일임을 확인함
+        for (int day : new int[]{3, 1, 2}) {
+            saveApproved("SO-TEST-D" + day, base.plusDays(day));
+        }
+        // 오늘이 희망일이면 아직 지연이 아님
+        saveApproved("SO-TEST-DTODAY", TODAY);
+
+        List<SalesOrder> result = salesOrderRepository
+                .findTop7ByStatusAndDesiredDateBeforeOrderByDesiredDateAscIdDesc(SalesOrderStatus.APPROVED, TODAY);
+
+        assertThat(result).extracting(SalesOrder::getSoNumber)
+                .startsWith("SO-TEST-D1", "SO-TEST-D2", "SO-TEST-D3")
+                .doesNotContain("SO-TEST-DTODAY");
+    }
+
+    private void saveApproved(String soNumber, LocalDate desiredDate) {
+        SalesOrder order = SalesOrder.request(soNumber, "WH-HQ-001", BRANCH_A,
+                TODAY.minusDays(7), SalesOrderPriority.NORMAL, desiredDate,
+                "BR003", null, "key-" + soNumber, "hash");
+        order.approve("HQ001", TODAY.minusDays(6));
+        salesOrderRepository.save(order);
     }
 }
