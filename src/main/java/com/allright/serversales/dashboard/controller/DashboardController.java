@@ -1,0 +1,32 @@
+package com.allright.serversales.dashboard.controller;
+
+import com.allright.serversales.dashboard.controller.docs.DashboardControllerDocs;
+import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.service.DashboardService;
+import com.allright.serversales.global.auth.AuthHeaders;
+import com.allright.serversales.global.auth.Tenancy;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/api/v1/sales/dashboard")
+public class DashboardController implements DashboardControllerDocs {
+
+    private final DashboardService dashboardService;
+
+    @Override
+    @GetMapping("/summary")
+    public DashboardSummaryResponse getSummary(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            // Procurement가 이 헤더로 본사 권한을 다시 검사하므로 그대로 전달함
+            @RequestHeader(AuthHeaders.ROLE) String role) {
+        // 소속 헤더가 없으면 Tenancy.of가 401로 처리함
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return dashboardService.getSummary(tenancy, role);
+    }
+}
