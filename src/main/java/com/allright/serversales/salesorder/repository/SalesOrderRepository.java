@@ -3,6 +3,7 @@ package com.allright.serversales.salesorder.repository;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
+import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -46,6 +47,20 @@ public interface SalesOrderRepository
             """)
     SalesOrderKpiCount countKpi(@Param("toWarehouseCode") String toWarehouseCode,
                                 @Param("today") LocalDate today);
+
+    // 입고 건수가 없어도 합계가 null이 되지 않도록 coalesce로 0을 줌. 기간 양 끝 날짜를 포함함
+    @Query("""
+                select new com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary(
+                    count(o),
+                    coalesce(sum(o.totalAmount), 0L))
+                from SalesOrder o
+                where o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.RECEIVED
+                  and o.toWarehouseCode = :toWarehouseCode
+                  and o.receivedAt between :from and :to
+            """)
+    SalesOrderReceivedSummary sumReceived(@Param("toWarehouseCode") String toWarehouseCode,
+                                          @Param("from") LocalDate from,
+                                          @Param("to") LocalDate to);
 
     default Page<SalesOrder> search(SalesOrderSearchCriteria criteria, Pageable pageable) {
         return findAll(SalesOrderSpecifications.matching(criteria), pageable);

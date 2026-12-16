@@ -233,7 +233,8 @@ public class SalesOrderService {
         // 여기서 실패해도 재시도하면 shipReserved는 같은 commandId라 다시 차감되지 않고 증가만 이어서 처리됨
         stockClient.increase(order, employeeNumber);
 
-        order.receive();
+        // 기간 집계의 기준일이라 서버 시계의 오늘을 저장함
+        order.receive(LocalDate.now(clock));
 
         return toResponse(order);
     }

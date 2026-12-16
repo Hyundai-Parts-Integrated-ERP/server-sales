@@ -79,6 +79,9 @@ public class SalesOrder {
     @Column(length = 500)
     private String cancelReason;
 
+    // 도착 확인 전에는 값이 없으므로 nullable. 대시보드가 기간별 입고 건수를 셀 때 기준이 됨
+    private LocalDate receivedAt;
+
     @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL)
     @OrderBy("lineNo ASC")
     private List<SalesOrderLine> lines = new ArrayList<>();
@@ -141,8 +144,9 @@ public class SalesOrder {
     }
 
     // 도착 확인으로 발주를 닫음. 재고 이동은 서비스가 먼저 끝낸 뒤에 호출함
-    public void receive() {
+    public void receive(LocalDate receivedAt) {
         this.status = SalesOrderStatus.RECEIVED;
+        this.receivedAt = receivedAt;
     }
 
     // 도착 희망일이 지났는데 아직 도착 확인 전(APPROVED)이면 지연

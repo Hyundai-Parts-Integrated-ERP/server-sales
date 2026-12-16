@@ -857,6 +857,18 @@ class SalesOrderServiceTest {
     }
 
     @Test
+    @DisplayName("도착을 확인하면 확인한 날짜(오늘)를 저장한다")
+    void receive_branchApproved_savesReceivedAt() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 1));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012");
+
+        assertThat(order.getReceivedAt()).isEqualTo(LocalDate.of(2026, 12, 8));
+    }
+
+    @Test
     @DisplayName("지점이 APPROVED 발주의 도착을 확인하면 RECEIVED로 바꾼다")
     void receive_branchApproved_received() {
         SalesOrder order = requestedOrder();

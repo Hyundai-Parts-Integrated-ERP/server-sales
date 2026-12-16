@@ -1,5 +1,6 @@
 package com.allright.serversales.dashboard.controller;
 
+import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
@@ -28,6 +29,7 @@ class DashboardControllerTest {
 
     private static final String SUMMARY_URL = "/api/v1/sales/dashboard/summary";
     private static final String TODOS_URL = "/api/v1/sales/dashboard/todos";
+    private static final String BRANCH_URL = "/api/v1/sales/dashboard/branch";
 
     @Autowired
     private MockMvc mockMvc;
@@ -101,6 +103,27 @@ class DashboardControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.approvalPending").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.delayed").isEmpty());
+    }
+
+    @Test
+    @DisplayName("지점 소속 헤더로 지점 운영 요약을 요청하면 200으로 응답한다")
+    void getBranchSummary_branch_ok() throws Exception {
+        when(dashboardService.getBranchSummary(any(), eq(LocalDate.of(2026, 12, 1)), eq(LocalDate.of(2026, 12, 8))))
+                .thenReturn(new BranchDashboardResponse(
+                        2L, 1L, 2, 7, 1240000, OffsetDateTime.parse("2026-12-08T09:00:00+09:00"), List.of()));
+
+        mockMvc.perform(get(BRANCH_URL)
+                        .param("from", "2026-12-01")
+                        .param("to", "2026-12-08")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lowStockSkuCount").value(2))
+                .andExpect(jsonPath("$.outOfStockSkuCount").value(1))
+                .andExpect(jsonPath("$.awaitingReceiptCount").value(2))
+                .andExpect(jsonPath("$.receivedOrderCount").value(7))
+                .andExpect(jsonPath("$.receivedSupplyAmount").value(1240000))
+                .andExpect(jsonPath("$.unavailableServices").isEmpty());
     }
 
     @Test

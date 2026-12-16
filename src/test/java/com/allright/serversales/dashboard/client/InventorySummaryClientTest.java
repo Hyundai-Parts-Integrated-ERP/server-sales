@@ -40,4 +40,19 @@ class InventorySummaryClientTest {
         assertThat(result).isEqualTo(new DashboardSummaryResponse.Inventory(40, 4, 3, 2));
         server.verify();
     }
+
+    @Test
+    @DisplayName("지점 코드를 쿼리로 보내 그 지점 창고의 재고 KPI를 받는다")
+    void getSummary_withBranchCode_readsBranchWarehouse() {
+        server.expect(requestTo("http://inventory/internal/stocks/summary?branchCode=WH-BR-001"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        {"totalSku":12,"lowStockCount":2,"outOfStockCount":1,"adjustmentCountLast7Days":0}
+                        """, MediaType.APPLICATION_JSON));
+
+        DashboardSummaryResponse.Inventory result = client.getSummary("WH-BR-001");
+
+        assertThat(result).isEqualTo(new DashboardSummaryResponse.Inventory(12, 2, 1, 0));
+        server.verify();
+    }
 }

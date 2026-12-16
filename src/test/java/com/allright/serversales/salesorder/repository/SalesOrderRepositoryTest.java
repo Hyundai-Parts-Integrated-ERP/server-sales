@@ -4,6 +4,7 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
+import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -163,6 +164,37 @@ class SalesOrderRepositoryTest {
         assertThat(result).extracting(SalesOrder::getSoNumber)
                 .startsWith("SO-TEST-D1", "SO-TEST-D2", "SO-TEST-D3")
                 .doesNotContain("SO-TEST-DTODAY");
+    }
+
+    @Test
+    @DisplayName("기간 입고 집계는 지점, RECEIVED 상태, 도착 확인일 범위(양 끝 포함)를 지키고 공급가액을 더한다")
+    void sumReceived_scopeStatusAndPeriod() {
+        // 지점 A 기간 안: 2 x 10000 = 20000, 1 x 5000 = 5000. 시작일과 종료일은 포함
+        saveReceived("SO-TEST-R1", BRANCH_A, LocalDate.of(2026, 12, 1), 10000, 2);
+        saveReceived("SO-TEST-R2", BRANCH_A, LocalDate.of(2026, 12, 8), 5000, 1);
+        // 기간 밖
+        saveReceived("SO-TEST-R3", BRANCH_A, LocalDate.of(2026, 11, 30), 7000, 1);
+        saveReceived("SO-TEST-R4", BRANCH_A, LocalDate.of(2026, 12, 9), 7000, 1);
+        // 아직 입고 전
+        saveApproved("SO-TEST-R5", TODAY);
+        // 다른 지점
+        saveReceived("SO-TEST-R6", BRANCH_B, LocalDate.of(2026, 12, 5), 9000, 1);
+
+        assertThat(salesOrderRepository.sumReceived(BRANCH_A, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
+                .isEqualTo(new SalesOrderReceivedSummary(2, 25000));
+        assertThat(salesOrderRepository.sumReceived("WH-TEST-NONE", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
+                .isEqualTo(new SalesOrderReceivedSummary(0, 0));
+    }
+
+    private void saveReceived(String soNumber, String toWarehouseCode, LocalDate receivedAt,
+                              long unitPrice, int quantity) {
+        SalesOrder order = SalesOrder.request(soNumber, "WH-HQ-001", toWarehouseCode,
+                TODAY.minusDays(7), SalesOrderPriority.NORMAL, TODAY,
+                "BR003", null, "key-" + soNumber, "hash");
+        order.addLine("OIL-FLT-001", "오일 필터", unitPrice, quantity);
+        order.approve("HQ001", TODAY.minusDays(6));
+        order.receive(receivedAt);
+        salesOrderRepository.save(order);
     }
 
     private void saveApproved(String soNumber, LocalDate desiredDate) {
