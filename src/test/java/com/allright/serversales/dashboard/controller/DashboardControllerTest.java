@@ -1,10 +1,12 @@
 package com.allright.serversales.dashboard.controller;
 
 import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
+import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
 import com.allright.serversales.dashboard.service.DashboardService;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +17,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -30,6 +33,7 @@ class DashboardControllerTest {
     private static final String SUMMARY_URL = "/api/v1/sales/dashboard/summary";
     private static final String TODOS_URL = "/api/v1/sales/dashboard/todos";
     private static final String BRANCH_URL = "/api/v1/sales/dashboard/branch";
+    private static final String CHARTS_URL = "/api/v1/sales/dashboard/charts";
 
     @Autowired
     private MockMvc mockMvc;
@@ -123,6 +127,28 @@ class DashboardControllerTest {
                 .andExpect(jsonPath("$.awaitingReceiptCount").value(2))
                 .andExpect(jsonPath("$.receivedOrderCount").value(7))
                 .andExpect(jsonPath("$.receivedSupplyAmount").value(1240000))
+                .andExpect(jsonPath("$.unavailableServices").isEmpty());
+    }
+
+    @Test
+    @DisplayName("days를 생략하면 7일로 차트를 조회해 입출고와 상태별 건수를 200으로 응답한다")
+    void getCharts_hq_defaultsToSevenDays() throws Exception {
+        when(dashboardService.getCharts(any(), eq("HQ_MANAGER"), eq(7))).thenReturn(new DashboardChartsResponse(
+                List.of(new DashboardChartsResponse.DailyMovement(LocalDate.of(2026, 12, 8), 5, 2)),
+                Map.of(SalesOrderStatus.REQUESTED, 3L),
+                Map.of("CONFIRMED", 4L),
+                List.of()));
+
+        mockMvc.perform(get(CHARTS_URL)
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ")
+                        .header("X-User-Role", "HQ_MANAGER"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dailyMovements[0].date").value("2026-12-08"))
+                .andExpect(jsonPath("$.dailyMovements[0].inbound").value(5))
+                .andExpect(jsonPath("$.dailyMovements[0].outbound").value(2))
+                .andExpect(jsonPath("$.salesOrderStatus.REQUESTED").value(3))
+                .andExpect(jsonPath("$.purchaseOrderStatus.CONFIRMED").value(4))
                 .andExpect(jsonPath("$.unavailableServices").isEmpty());
     }
 
