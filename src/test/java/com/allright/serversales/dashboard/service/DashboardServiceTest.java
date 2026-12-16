@@ -4,6 +4,7 @@ import com.allright.serversales.dashboard.client.InventorySummaryClient;
 import com.allright.serversales.dashboard.client.ProcurementSummaryClient;
 import com.allright.serversales.dashboard.client.ProcurementTodoClient;
 import com.allright.serversales.dashboard.client.WarehouseNameClient;
+import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
@@ -14,6 +15,7 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import org.junit.jupiter.api.DisplayName;
@@ -36,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -357,6 +360,96 @@ class DashboardServiceTest {
                 SalesOrderStatus.APPROVED, LocalDate.of(2026, 12, 8)))
                 .thenReturn(List.of(order));
         when(warehouseNameClient.getName("WH-BR-001")).thenReturn("강남점");
+    }
+
+    @Test
+    @DisplayName("본사는 지점 운영 요약을 조회할 수 없다")
+    void getBranchSummary_hq_forbidden() {
+        assertThatThrownBy(() -> dashboardService.getBranchSummary(HQ, null, null))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.FORBIDDEN));
+    }
+
+    @Test
+    @DisplayName("시작일이 종료일보다 늦으면 지점 운영 요약 조회는 400이다")
+    void getBranchSummary_fromAfterTo_validationError() {
+        assertThatThrownBy(() -> dashboardService.getBranchSummary(
+                BRANCH, LocalDate.of(2026, 12, 9), LocalDate.of(2026, 12, 8)))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_ERROR));
+    }
+
+    @Test
+    @DisplayName("지점은 자기 지점의 입고 대기(APPROVED) 건수를 받는다")
+    void getBranchSummary_branch_awaitingReceiptCount() {
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderRepository.sumReceived(eq("WH-BR-001"), any(), any()))
+                .thenReturn(new SalesOrderReceivedSummary(0, 0));
+
+        BranchDashboardResponse response = dashboardService.getBranchSummary(BRANCH, null, null);
+
+        assertThat(response.awaitingReceiptCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("지점은 지정한 기간의 입고 건수와 공급가액을 받는다")
+    void getBranchSummary_branch_receivedInPeriod() {
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderRepository.sumReceived("WH-BR-001", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 5)))
+                .thenReturn(new SalesOrderReceivedSummary(7, 1240000));
+
+        BranchDashboardResponse response = dashboardService.getBranchSummary(
+                BRANCH, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 5));
+
+        assertThat(response.receivedOrderCount()).isEqualTo(7);
+        assertThat(response.receivedSupplyAmount()).isEqualTo(1240000);
+    }
+
+    @Test
+    @DisplayName("기간을 생략하면 이번 달 1일부터 오늘까지로 집계한다")
+    void getBranchSummary_noPeriod_defaultsToThisMonth() {
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        // 고정 시계의 오늘은 2026-12-08
+        when(salesOrderRepository.sumReceived("WH-BR-001", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
+                .thenReturn(new SalesOrderReceivedSummary(2, 25000));
+
+        BranchDashboardResponse response = dashboardService.getBranchSummary(BRANCH, null, null);
+
+        assertThat(response.receivedOrderCount()).isEqualTo(2);
+        assertThat(response.receivedSupplyAmount()).isEqualTo(25000);
+    }
+
+    @Test
+    @DisplayName("지점은 자기 지점 창고의 재고 부족과 품절 SKU 수를 받는다")
+    void getBranchSummary_branch_stockCounts() {
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderRepository.sumReceived(eq("WH-BR-001"), any(), any()))
+                .thenReturn(new SalesOrderReceivedSummary(0, 0));
+        when(inventorySummaryClient.getSummary("WH-BR-001"))
+                .thenReturn(new DashboardSummaryResponse.Inventory(12, 2, 1, 0));
+
+        BranchDashboardResponse response = dashboardService.getBranchSummary(BRANCH, null, null);
+
+        assertThat(response.lowStockSkuCount()).isEqualTo(2);
+        assertThat(response.outOfStockSkuCount()).isEqualTo(1);
+        assertThat(response.unavailableServices()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Inventory 호출이 실패하면 재고 필드만 null이고 나머지는 그대로 200 응답에 담는다")
+    void getBranchSummary_inventoryFails_nullAndUnavailable() {
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderRepository.sumReceived(eq("WH-BR-001"), any(), any()))
+                .thenReturn(new SalesOrderReceivedSummary(7, 1240000));
+        when(inventorySummaryClient.getSummary("WH-BR-001")).thenThrow(new ResourceAccessException("timeout"));
+
+        BranchDashboardResponse response = dashboardService.getBranchSummary(BRANCH, null, null);
+
+        assertThat(response.lowStockSkuCount()).isNull();
+        assertThat(response.outOfStockSkuCount()).isNull();
+        assertThat(response.unavailableServices()).containsExactly("inventory");
+        assertThat(response.awaitingReceiptCount()).isEqualTo(2);
+        assertThat(response.receivedOrderCount()).isEqualTo(7);
     }
 
     private SalesOrder todoOrder(String soNumber, String toWarehouseCode) {
