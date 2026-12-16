@@ -1,10 +1,13 @@
 package com.allright.serversales.dashboard.service;
 
+import com.allright.serversales.dashboard.client.InventoryMovementClient;
 import com.allright.serversales.dashboard.client.InventorySummaryClient;
+import com.allright.serversales.dashboard.client.ProcurementStatusClient;
 import com.allright.serversales.dashboard.client.ProcurementSummaryClient;
 import com.allright.serversales.dashboard.client.ProcurementTodoClient;
 import com.allright.serversales.dashboard.client.WarehouseNameClient;
 import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
+import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
@@ -17,6 +20,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderLine;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
+import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import lombok.RequiredArgsConstructor;
@@ -31,7 +35,9 @@ import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -42,10 +48,18 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class DashboardService {
 
+    private static final int MIN_CHART_DAYS = 1;
+    private static final int MAX_CHART_DAYS = 30;
+    // Procurement의 enum을 가져오지 않고, 차트에 나오는 순서를 여기서 고정함
+    private static final List<String> PURCHASE_ORDER_STATUSES =
+            List.of("DRAFT", "CONFIRMED", "RECEIVED", "CANCELED");
+
     private final SalesOrderRepository salesOrderRepository;
     private final SalesOrderService salesOrderService;
     private final WarehouseNameClient warehouseNameClient;
     private final ProcurementTodoClient procurementTodoClient;
+    private final InventoryMovementClient inventoryMovementClient;
+    private final ProcurementStatusClient procurementStatusClient;
     private final InventorySummaryClient inventorySummaryClient;
     private final ProcurementSummaryClient procurementSummaryClient;
     private final Clock clock;
@@ -202,6 +216,56 @@ public class DashboardService {
                 awaitingReceiptCount,
                 received.orderCount(), received.supplyAmount(),
                 OffsetDateTime.now(clock), unavailableServices);
+    }
+
+    public DashboardChartsResponse getCharts(Tenancy tenancy, String role, int days) {
+        if (!tenancy.isHq()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+        // 하루마다 Inventory를 두 번 호출하므로 호출 수가 무한히 늘지 않게 최대 30일로 제한함
+        if (days < MIN_CHART_DAYS || days > MAX_CHART_DAYS) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("days", "1 이상 30 이하여야 합니다.")));
+        }
+
+        // 오늘을 포함해 days일이라 시작일은 days - 1일 전임
+        LocalDate today = LocalDate.now(clock);
+        LocalDate from = today.minusDays(days - 1L);
+
+        // 건수가 없는 상태도 차트에 0으로 나오도록 먼저 모두 0으로 채우고, 조회된 값으로 덮음
+        Map<SalesOrderStatus, Long> salesOrderStatus = new EnumMap<>(SalesOrderStatus.class);
+        for (SalesOrderStatus status : SalesOrderStatus.values()) {
+            salesOrderStatus.put(status, 0L);
+        }
+        for (SalesOrderStatusCount count : salesOrderRepository.countByStatus(from, today)) {
+            salesOrderStatus.put(count.status(), count.count());
+        }
+
+        // 실패한 서비스 이름을 모아 응답에 알려주고, Sales 자체 집계는 그대로 내려줌
+        List<String> unavailableServices = new ArrayList<>();
+        // 하루라도 실패하면 일부 날짜만 보이는 차트가 되므로 전체를 실패로 보고 null로 둠
+        List<DashboardChartsResponse.DailyMovement> dailyMovements = fetch("inventory", () -> {
+            List<DashboardChartsResponse.DailyMovement> result = new ArrayList<>();
+            // 차트가 왼쪽에서 오른쪽으로 시간 순서대로 그려지도록 오래된 날부터 담음
+            for (LocalDate date = from; !date.isAfter(today); date = date.plusDays(1)) {
+                result.add(new DashboardChartsResponse.DailyMovement(
+                        date,
+                        inventoryMovementClient.countInbound(date),
+                        inventoryMovementClient.countOutbound(date)));
+            }
+            return result;
+        }, unavailableServices);
+
+        // 상태 하나라도 실패하면 일부 상태만 보이는 차트가 되므로 전체를 실패로 보고 null로 둠
+        Map<String, Long> purchaseOrderStatus = fetch("procurement", () -> {
+            Map<String, Long> result = new LinkedHashMap<>();
+            for (String status : PURCHASE_ORDER_STATUSES) {
+                result.put(status, procurementStatusClient.count(role, status, from, today));
+            }
+            return result;
+        }, unavailableServices);
+
+        return new DashboardChartsResponse(dailyMovements, salesOrderStatus, purchaseOrderStatus, unavailableServices);
     }
 
     // 탭마다 기준 날짜가 달라서(요청일, 승인일) 날짜만 바깥에서 받음
