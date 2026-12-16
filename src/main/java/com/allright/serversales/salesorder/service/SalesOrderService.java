@@ -8,6 +8,7 @@ import com.allright.serversales.global.response.PageQuery;
 import com.allright.serversales.global.response.PageResponse;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockAvailability;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.RejectReason;
@@ -27,10 +28,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -205,6 +210,81 @@ public class SalesOrderService {
         return toResponse(order);
     }
 
+    @Transactional
+    public SalesOrderResponse receive(Tenancy tenancy, String employeeNumber, String soNumber) {
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                // 다른 지점 발주는 존재 여부도 알 수 없게 404 반환
+                .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))
+                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        // 도착 확인은 물건을 받은 지점의 일이라 본사는 할 수 없음
+        if (!tenancy.isBranch()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        // 승인되어 예약된 발주만 도착할 수 있음
+        if (order.getStatus() != SalesOrderStatus.APPROVED) {
+            throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
+        }
+
+        // Inventory가 먼저 성공해야 발주를 닫음. 실패하면 예외가 나가 APPROVED로 남고 재시도 할 수 있음
+        stockClient.shipReserved(order, employeeNumber);
+
+        // 여기서 실패해도 재시도하면 shipReserved는 같은 commandId라 다시 차감되지 않고 증가만 이어서 처리됨
+        stockClient.increase(order, employeeNumber);
+
+        // 기간 집계의 기준일이라 서버 시계의 오늘을 저장함
+        order.receive(LocalDate.now(clock));
+
+        return toResponse(order);
+    }
+
+    @Transactional(readOnly = true)
+    public SalesOrderAvailabilityResponse getAvailability(Tenancy tenancy, String soNumber,
+                                                          String warehouseCode) {
+        // 가용 재고는 승인 판단용이므로 본사만 봄. 지점은 발주 존재 여부도 알 수 없게 먼저 막음
+        if (!tenancy.isHq()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        // 창고 지정이 없으면 승인 때 예약하는 창고와 같은 창고를 봐야 하므로 발주에 저장된 출고 창고를 씀
+        String targetWarehouse = (warehouseCode == null || warehouseCode.isBlank())
+                ? order.getFromWarehouseCode()
+                : warehouseCode;
+
+        List<String> skus = order.getLines().stream()
+                .map(line -> line.getSku())
+                .toList();
+
+        // 라인 순서를 유지하려고 응답은 SKU로 찾고, 라인 기준으로 응답을 만듦
+        Map<String, StockAvailability> stockBySku = stockClient.findAvailability(targetWarehouse, skus)
+                .stream()
+                .collect(Collectors.toMap(StockAvailability::sku, Function.identity()));
+
+        List<SalesOrderAvailabilityResponse.Line> lines = order.getLines().stream()
+                .map(line -> {
+                    StockAvailability stock = stockBySku.get(line.getSku());
+                    // 재고를 모르는 라인을 0으로 보여주면 본사가 재고 없음으로 오해함
+                    if (stock == null) {
+                        throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+                    }
+
+                    // 재고가 남아도 음수로 내려가지 않게 0에서 멈춤
+                    int shortage = Math.max(line.getQuantity() - stock.availableQuantity(), 0);
+                    return new SalesOrderAvailabilityResponse.Line(
+                            line.getLineNo(), line.getSku(), line.getQuantity(),
+                            stock.currentQuantity(), stock.reservedQuantity(),
+                            stock.availableQuantity(), shortage);
+                })
+                .toList();
+
+        // 조회 시점 값임을 화면에 알리려고 서버 시계로 조회 시각을 남김
+        return new SalesOrderAvailabilityResponse(targetWarehouse, OffsetDateTime.now(clock), lines);
+    }
+
     @Transactional(readOnly = true)
     public SalesOrderResponse getDetail(Tenancy tenancy, String soNumber) {
         SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
@@ -273,6 +353,12 @@ public class SalesOrderService {
 
         return SalesOrderKpiResponse.from(
                 salesOrderRepository.countKpi(toWarehouseCode, LocalDate.now(clock)));
+    }
+
+    public SalesOrderKpiResponse getBranchKpi(String branchCode) {
+        // 내부 호출에는 소속 헤더가 없어 요청한 지점 창고가 곧 집계 범위임
+        return SalesOrderKpiResponse.from(
+                salesOrderRepository.countKpi(branchCode, LocalDate.now(clock)));
     }
 
     private SalesOrderResponse toResponse(SalesOrder order) {

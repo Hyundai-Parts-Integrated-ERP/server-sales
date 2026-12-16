@@ -7,12 +7,14 @@ import com.allright.serversales.global.exception.ErrorResponse;
 import com.allright.serversales.global.response.PageQuery;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockAvailability;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.RejectReason;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.SalesOrderAvailabilityResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderCancelRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -40,6 +43,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
@@ -469,6 +473,17 @@ class SalesOrderServiceTest {
         assertThat(response.activeCount()).isEqualTo(9);
     }
 
+    @Test
+    @DisplayName("내부 KPI는 요청한 지점 창고만 집계한다")
+    void getBranchKpi_countsRequestedBranchOnly() {
+        when(salesOrderRepository.countKpi("WH-BR-001", LocalDate.of(2026, 12, 8)))
+                .thenReturn(new SalesOrderKpiCount(1, 2, 1));
+
+        SalesOrderKpiResponse response = salesOrderService.getBranchKpi("WH-BR-001");
+
+        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1));
+    }
+
     private static final Tenancy HQ = new Tenancy("HQ", "HQ");
 
     private SalesOrder requestedOrder() {
@@ -736,5 +751,195 @@ class SalesOrderServiceTest {
 
         assertThat(order.getCancelReason()).isEqualTo("먼저 취소");
         verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("창고를 지정하지 않으면 발주의 출고 창고 기준으로 라인별 재고를 돌려준다")
+    void getAvailability_defaultWarehouse_returnsLineStocks() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
+                .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 245, 5, 240)));
+
+        SalesOrderAvailabilityResponse response =
+                salesOrderService.getAvailability(HQ, "SO-2026-0012", null);
+
+        assertThat(response.warehouseCode()).isEqualTo("WH-HQ-001");
+        assertThat(response.lines()).hasSize(1);
+        SalesOrderAvailabilityResponse.Line line = response.lines().get(0);
+        assertThat(line.lineNo()).isEqualTo(1);
+        assertThat(line.sku()).isEqualTo("OIL-FLT-001");
+        assertThat(line.requestedQuantity()).isEqualTo(2);
+        assertThat(line.currentQuantity()).isEqualTo(245);
+        assertThat(line.reservedQuantity()).isEqualTo(5);
+        assertThat(line.availableQuantity()).isEqualTo(240);
+    }
+
+    @Test
+    @DisplayName("가용 재고가 요청 수량보다 적으면 모자란 수량과 조회 시각을 돌려준다")
+    void getAvailability_shortage_returnsShortageQuantityAndAsOf() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
+                .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 5, 4, 1)));
+
+        SalesOrderAvailabilityResponse response =
+                salesOrderService.getAvailability(HQ, "SO-2026-0012", null);
+
+        assertThat(response.lines().get(0).shortageQuantity()).isEqualTo(1);
+        assertThat(response.asOf()).isEqualTo(OffsetDateTime.parse("2026-12-08T09:00:00+09:00"));
+    }
+
+    @Test
+    @DisplayName("가용 재고가 충분하면 모자란 수량은 0이다")
+    void getAvailability_enoughStock_shortageIsZero() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
+                .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 245, 5, 240)));
+
+        SalesOrderAvailabilityResponse response =
+                salesOrderService.getAvailability(HQ, "SO-2026-0012", null);
+
+        assertThat(response.lines().get(0).shortageQuantity()).isZero();
+    }
+
+    @Test
+    @DisplayName("창고를 지정하면 그 창고 기준으로 조회한다")
+    void getAvailability_withWarehouse_usesGivenWarehouse() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(stockClient.findAvailability("WH-HQ-002", List.of("OIL-FLT-001")))
+                .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 30, 0, 30)));
+
+        SalesOrderAvailabilityResponse response =
+                salesOrderService.getAvailability(HQ, "SO-2026-0012", "WH-HQ-002");
+
+        assertThat(response.warehouseCode()).isEqualTo("WH-HQ-002");
+        assertThat(response.lines().get(0).availableQuantity()).isEqualTo(30);
+        verify(stockClient, never()).findAvailability(eq("WH-HQ-001"), anyList());
+    }
+
+    @Test
+    @DisplayName("지점은 가용 재고를 조회할 수 없다")
+    void getAvailability_branch_forbidden() {
+        assertThatThrownBy(() -> salesOrderService.getAvailability(BRANCH, "SO-2026-0012", null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("Inventory 응답에 라인의 SKU가 빠져 있으면 연동 오류로 처리한다")
+    void getAvailability_missingSku_upstreamUnavailable() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
+                .thenReturn(List.of());
+
+        assertThatThrownBy(() -> salesOrderService.getAvailability(HQ, "SO-2026-0012", null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+    }
+
+    // 동작 1의 코드에 404 처리가 이미 있어 처음부터 통과하는 테스트임
+    @Test
+    @DisplayName("없는 발주는 404로 응답하고 Inventory를 호출하지 않는다")
+    void getAvailability_notFound() {
+        when(salesOrderRepository.findBySoNumber("SO-2026-9999")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> salesOrderService.getAvailability(HQ, "SO-2026-9999", null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
+
+        verifyNoInteractions(stockClient);
+    }
+
+    @Test
+    @DisplayName("도착을 확인하면 확인한 날짜(오늘)를 저장한다")
+    void receive_branchApproved_savesReceivedAt() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 1));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012");
+
+        assertThat(order.getReceivedAt()).isEqualTo(LocalDate.of(2026, 12, 8));
+    }
+
+    @Test
+    @DisplayName("지점이 APPROVED 발주의 도착을 확인하면 RECEIVED로 바꾼다")
+    void receive_branchApproved_received() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        SalesOrderResponse response = salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012");
+
+        assertThat(response.status()).isEqualTo("RECEIVED");
+        // 출고 창고 차감이 먼저, 지점 증가가 나중이어야 함
+        InOrder inOrder = inOrder(stockClient);
+        inOrder.verify(stockClient).shipReserved(order, EMPLOYEE_NUMBER);
+        inOrder.verify(stockClient).increase(order, EMPLOYEE_NUMBER);
+    }
+
+    @Test
+    @DisplayName("지점 재고 증가에 실패하면 APPROVED 상태를 유지한다")
+    void receive_increaseFails_keepsApproved() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
+                .when(stockClient).increase(order, EMPLOYEE_NUMBER);
+
+        assertThatThrownBy(() -> salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("출고 창고 차감에 실패하면 APPROVED 상태를 유지한다")
+    void receive_shipReservedFails_keepsApproved() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
+                .when(stockClient).shipReserved(order, EMPLOYEE_NUMBER);
+
+        assertThatThrownBy(() -> salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("본사는 도착을 확인할 수 없다")
+    void receive_hq_forbidden() {
+        SalesOrder order = requestedOrder();
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.receive(HQ, "HQ001", "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("APPROVED가 아닌 발주는 도착을 확인할 수 없다")
+    void receive_notApproved_invalidStatusTransition() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> salesOrderService.receive(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+
+        assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
     }
 }

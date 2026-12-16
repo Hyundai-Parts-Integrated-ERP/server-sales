@@ -3,6 +3,7 @@ package com.allright.serversales.salesorder.controller;
 import com.allright.serversales.global.config.ClockConfig;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
+import com.allright.serversales.salesorder.client.StockAvailability;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
@@ -27,6 +28,7 @@ import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -294,5 +296,67 @@ class SalesOrderControllerTest {
                         .content("{\"reason\": \"" + "가".repeat(501) + "\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    @DisplayName("본사가 창고를 지정해 가용 재고를 조회하면 200과 라인별 재고를 응답한다")
+    void getAvailability_hq_ok() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+        when(stockClient.findAvailability("WH-HQ-002", List.of("OIL-FLT-001")))
+                .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 5, 4, 1)));
+
+        mockMvc.perform(get(URL + "/availability", "SO-2026-0012")
+                        .param("warehouseCode", "WH-HQ-002")
+                        .header("X-Tenancy-Type", "HQ")
+                        .header("X-Tenancy-Code", "HQ"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.warehouseCode").value("WH-HQ-002"))
+                .andExpect(jsonPath("$.asOf").isString())
+                .andExpect(jsonPath("$.lines[0].sku").value("OIL-FLT-001"))
+                .andExpect(jsonPath("$.lines[0].availableQuantity").value(1))
+                .andExpect(jsonPath("$.lines[0].shortageQuantity").value(1));
+    }
+
+    @Test
+    @DisplayName("지점이 가용 재고를 조회하면 403을 응답한다")
+    void getAvailability_branch_forbidden() throws Exception {
+        mockMvc.perform(get(URL + "/availability", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
+
+    @Test
+    @DisplayName("지점이 APPROVED 발주의 도착을 확인하면 200과 RECEIVED를 응답하고 재고를 옮긴다")
+    void receive_ok() throws Exception {
+        SalesOrder order = orderTo("WH-BR-001");
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        mockMvc.perform(post(URL + "/receive", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RECEIVED"));
+
+        verify(stockClient).shipReserved(any(), eq("BR003"));
+        verify(stockClient).increase(any(), eq("BR003"));
+    }
+
+    @Test
+    @DisplayName("APPROVED가 아닌 발주의 도착을 확인하면 409를 응답한다")
+    void receive_notApproved_conflict() throws Exception {
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/receive", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_STATUS_TRANSITION"));
     }
 }

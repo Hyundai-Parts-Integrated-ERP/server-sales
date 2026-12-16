@@ -13,6 +13,10 @@ public enum SalesOrderErrorCode implements ErrorCode {
             HttpStatus.NOT_FOUND, "ITEM_NOT_FOUND", "부품을 찾을 수 없습니다."),
     SUPPLY_WAREHOUSE_NOT_FOUND(
             HttpStatus.NOT_FOUND, "SUPPLY_WAREHOUSE_NOT_FOUND", "지점의 담당 창고를 찾을 수 없습니다."),
+    WAREHOUSE_NOT_FOUND(
+            HttpStatus.NOT_FOUND, "WAREHOUSE_NOT_FOUND", "창고를 찾을 수 없습니다."),
+    INACTIVE_WAREHOUSE(
+            HttpStatus.BAD_REQUEST, "INACTIVE_WAREHOUSE", "비활성 창고입니다."),
     SALES_ORDER_NOT_FOUND(
             HttpStatus.NOT_FOUND, "SALES_ORDER_NOT_FOUND", "발주 요청을 찾을 수 없습니다."),
     INVALID_STATUS_TRANSITION(

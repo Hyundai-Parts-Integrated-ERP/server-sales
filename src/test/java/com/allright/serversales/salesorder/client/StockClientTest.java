@@ -14,6 +14,7 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -26,6 +27,9 @@ class StockClientTest {
 
     private static final String RESERVE_URL = "http://inventory/internal/stocks/reserve";
     private static final String RELEASE_URL = "http://inventory/internal/stocks/release";
+    private static final String SHIP_RESERVED_URL = "http://inventory/internal/stocks/ship-reserved";
+    private static final String INCREASE_URL = "http://inventory/internal/stocks/increase";
+    private static final String AVAILABILITY_URL = "http://inventory/internal/stocks/availability";
 
     private MockRestServiceServer server;
     private StockClient stockClient;
@@ -108,5 +112,105 @@ class StockClientTest {
         stockClient.release(order(), "HQ002");
 
         server.verify();
+    }
+
+    @Test
+    @DisplayName("SO 번호로 고정한 commandId와 출고 창고로 예약분 출고를 요청한다")
+    void shipReserved_sendsFixedCommandIdAndFromWarehouse() {
+        server.expect(requestTo(SHIP_RESERVED_URL))
+                .andExpect(jsonPath("$.commandId").value("SO_SHIPMENT:SO-2026-0012"))
+                .andExpect(jsonPath("$.sourceType").value("SALES_ORDER"))
+                .andExpect(jsonPath("$.performedBy").value("BR003"))
+                .andExpect(jsonPath("$.lines[0].sku").value("OIL-FLT-001"))
+                .andExpect(jsonPath("$.lines[0].warehouseCode").value("WH-HQ-001"))
+                .andExpect(jsonPath("$.lines[0].quantity").value(2))
+                .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
+
+        stockClient.shipReserved(order(), "BR003");
+
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("SO 번호로 고정한 commandId와 도착 지점 창고로 재고 증가를 요청한다")
+    void increase_sendsFixedCommandIdAndToWarehouse() {
+        server.expect(requestTo(INCREASE_URL))
+                .andExpect(jsonPath("$.commandId").value("SO_RECEIPT:SO-2026-0012"))
+                .andExpect(jsonPath("$.sourceType").value("SALES_ORDER"))
+                .andExpect(jsonPath("$.performedBy").value("BR003"))
+                .andExpect(jsonPath("$.lines[0].sku").value("OIL-FLT-001"))
+                .andExpect(jsonPath("$.lines[0].warehouseCode").value("WH-BR-001"))
+                .andExpect(jsonPath("$.lines[0].quantity").value(2))
+                .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
+
+        stockClient.increase(order(), "BR003");
+
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("창고와 SKU 목록으로 가용 재고를 조회하고 SKU별 수량을 돌려받는다")
+    void findAvailability_sendsWarehouseAndSkus_returnsStocks() {
+        server.expect(requestTo(AVAILABILITY_URL))
+                .andExpect(jsonPath("$.warehouseCode").value("WH-HQ-001"))
+                .andExpect(jsonPath("$.skus[0]").value("OIL-FLT-001"))
+                .andRespond(withSuccess("""
+                        {"warehouseCode":"WH-HQ-001","stocks":[
+                          {"sku":"OIL-FLT-001","currentQuantity":245,"reservedQuantity":5,"availableQuantity":240}
+                        ]}""", MediaType.APPLICATION_JSON));
+
+        List<StockAvailability> stocks =
+                stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001"));
+
+        assertThat(stocks).containsExactly(new StockAvailability("OIL-FLT-001", 245, 5, 240));
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("가용 재고 조회가 서버 오류로 실패하면 연동 오류로 바꾼다")
+    void findAvailability_serverError_upstreamUnavailable() {
+        server.expect(requestTo(AVAILABILITY_URL))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        assertThatThrownBy(() -> stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+    }
+
+    @Test
+    @DisplayName("Inventory에 없는 창고면 창고를 찾을 수 없다는 오류로 바꾼다")
+    void findAvailability_warehouseNotFound_notFound() {
+        server.expect(requestTo(AVAILABILITY_URL))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"WAREHOUSE_NOT_FOUND\",\"message\":\"창고 없음\"}"));
+
+        assertThatThrownBy(() -> stockClient.findAvailability("WH-NONE", List.of("OIL-FLT-001")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.WAREHOUSE_NOT_FOUND));
+    }
+
+    @Test
+    @DisplayName("비활성 창고면 비활성 창고 오류로 바꾼다")
+    void findAvailability_inactiveWarehouse_badRequest() {
+        server.expect(requestTo(AVAILABILITY_URL))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"INACTIVE_WAREHOUSE\",\"message\":\"비활성\"}"));
+
+        assertThatThrownBy(() -> stockClient.findAvailability("WH-OLD", List.of("OIL-FLT-001")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.INACTIVE_WAREHOUSE));
+    }
+
+    @Test
+    @DisplayName("가용 재고 조회가 본문 없이 성공하면 연동 오류로 바꾼다")
+    void findAvailability_emptyBody_upstreamUnavailable() {
+        server.expect(requestTo(AVAILABILITY_URL))
+                .andRespond(withSuccess());
+
+        assertThatThrownBy(() -> stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
     }
 }

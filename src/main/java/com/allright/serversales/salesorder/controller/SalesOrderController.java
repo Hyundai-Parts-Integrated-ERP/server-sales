@@ -58,6 +58,18 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     }
 
     @Override
+    @GetMapping("/{soNumber}/availability")
+    public SalesOrderAvailabilityResponse getAvailability(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @PathVariable String soNumber,
+            // 생략하면 서비스가 발주의 출고 창고를 사용함
+            @RequestParam(required = false) String warehouseCode) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.getAvailability(tenancy, soNumber, warehouseCode);
+    }
+
+    @Override
     @PostMapping("/{soNumber}/approve")
     public SalesOrderResponse approve(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
@@ -89,6 +101,17 @@ public class SalesOrderController implements SalesOrderControllerDocs {
             @RequestBody SalesOrderCancelRequest request) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
         return salesOrderService.cancel(tenancy, employeeNumber, soNumber, request);
+    }
+
+    @Override
+    @PostMapping("/{soNumber}/receive")
+    public SalesOrderResponse receive(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @PathVariable String soNumber) {
+        Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
+        return salesOrderService.receive(tenancy, employeeNumber, soNumber);
     }
 
     @Override

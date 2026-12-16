@@ -4,6 +4,8 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
+import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
+import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -14,6 +16,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -94,5 +97,142 @@ class SalesOrderRepositoryTest {
 
         assertThatThrownBy(() -> salesOrderRepository.saveAndFlush(loaded))
                 .isInstanceOf(ObjectOptimisticLockingFailureException.class);
+    }
+
+    @Test
+    @DisplayName("상태별 최신 목록은 요청일이 늦은 순서로 7건만 가져온다")
+    void findTop7ByStatus_latestFirstAndLimited() {
+        // 로컬 DB에 남은 데이터보다 항상 가장 최신이 되도록 먼 미래 날짜를 씀
+        LocalDate base = LocalDate.of(2099, 1, 1);
+        for (int day = 0; day < 8; day++) {
+            SalesOrder order = SalesOrder.request("SO-TEST-T" + day, "WH-HQ-001", BRANCH_A,
+                    base.plusDays(day), SalesOrderPriority.NORMAL, base.plusDays(day + 3),
+                    "BR003", null, "top7-test-" + day, "hash");
+            salesOrderRepository.save(order);
+        }
+        // 상태가 다른 발주는 더 최신이어도 섞이지 않아야 함
+        SalesOrder approved = SalesOrder.request("SO-TEST-T8", "WH-HQ-001", BRANCH_A,
+                base.plusDays(9), SalesOrderPriority.NORMAL, base.plusDays(12),
+                "BR003", null, "top7-test-8", "hash");
+        ReflectionTestUtils.setField(approved, "status", SalesOrderStatus.APPROVED);
+        salesOrderRepository.save(approved);
+
+        List<SalesOrder> result =
+                salesOrderRepository.findTop7ByStatusOrderByRequestedAtDescIdDesc(SalesOrderStatus.REQUESTED);
+
+        assertThat(result).extracting(SalesOrder::getSoNumber)
+                .containsExactly("SO-TEST-T7", "SO-TEST-T6", "SO-TEST-T5", "SO-TEST-T4",
+                        "SO-TEST-T3", "SO-TEST-T2", "SO-TEST-T1");
+    }
+
+    @Test
+    @DisplayName("입고 대기 목록은 APPROVED만 승인일이 늦은 순서로 가져온다")
+    void findTop7ByStatusApproved_orderedByApprovedAt() {
+        // 로컬 DB에 남은 데이터보다 항상 가장 최신이 되도록 먼 미래 날짜를 씀
+        LocalDate base = LocalDate.of(2099, 1, 1);
+        // 저장 순서와 승인일 순서를 다르게 해서 정렬 기준이 승인일임을 확인함
+        for (int day : new int[]{2, 3, 1}) {
+            SalesOrder order = SalesOrder.request("SO-TEST-A" + day, "WH-HQ-001", BRANCH_A,
+                    TODAY, SalesOrderPriority.NORMAL, TODAY.plusDays(3),
+                    "BR003", null, "approved-top7-" + day, "hash");
+            order.approve("HQ001", base.plusDays(day));
+            salesOrderRepository.save(order);
+        }
+
+        List<SalesOrder> result =
+                salesOrderRepository.findTop7ByStatusOrderByApprovedAtDescIdDesc(SalesOrderStatus.APPROVED);
+
+        // 로컬 DB의 기존 APPROVED 발주가 뒤에 올 수 있어 앞 3건만 비교함
+        assertThat(result).extracting(SalesOrder::getSoNumber)
+                .startsWith("SO-TEST-A3", "SO-TEST-A2", "SO-TEST-A1");
+    }
+
+    @Test
+    @DisplayName("지연 목록은 도착 희망일이 오늘보다 이전인 APPROVED만 가장 오래 지난 순서로 가져온다")
+    void findTop7ByStatusApprovedAndDesiredDateBefore_oldestFirst() {
+        // 로컬 DB의 기존 지연 발주보다 항상 먼저 오도록 아주 오래된 날짜를 씀
+        LocalDate base = LocalDate.of(1999, 1, 1);
+        // 저장 순서와 희망일 순서를 다르게 해서 정렬 기준이 희망일임을 확인함
+        for (int day : new int[]{3, 1, 2}) {
+            saveApproved("SO-TEST-D" + day, base.plusDays(day));
+        }
+        // 오늘이 희망일이면 아직 지연이 아님
+        saveApproved("SO-TEST-DTODAY", TODAY);
+
+        List<SalesOrder> result = salesOrderRepository
+                .findTop7ByStatusAndDesiredDateBeforeOrderByDesiredDateAscIdDesc(SalesOrderStatus.APPROVED, TODAY);
+
+        assertThat(result).extracting(SalesOrder::getSoNumber)
+                .startsWith("SO-TEST-D1", "SO-TEST-D2", "SO-TEST-D3")
+                .doesNotContain("SO-TEST-DTODAY");
+    }
+
+    @Test
+    @DisplayName("기간 입고 집계는 지점, RECEIVED 상태, 도착 확인일 범위(양 끝 포함)를 지키고 공급가액을 더한다")
+    void sumReceived_scopeStatusAndPeriod() {
+        // 지점 A 기간 안: 2 x 10000 = 20000, 1 x 5000 = 5000. 시작일과 종료일은 포함
+        saveReceived("SO-TEST-R1", BRANCH_A, LocalDate.of(2026, 12, 1), 10000, 2);
+        saveReceived("SO-TEST-R2", BRANCH_A, LocalDate.of(2026, 12, 8), 5000, 1);
+        // 기간 밖
+        saveReceived("SO-TEST-R3", BRANCH_A, LocalDate.of(2026, 11, 30), 7000, 1);
+        saveReceived("SO-TEST-R4", BRANCH_A, LocalDate.of(2026, 12, 9), 7000, 1);
+        // 아직 입고 전
+        saveApproved("SO-TEST-R5", TODAY);
+        // 다른 지점
+        saveReceived("SO-TEST-R6", BRANCH_B, LocalDate.of(2026, 12, 5), 9000, 1);
+
+        assertThat(salesOrderRepository.sumReceived(BRANCH_A, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
+                .isEqualTo(new SalesOrderReceivedSummary(2, 25000));
+        assertThat(salesOrderRepository.sumReceived("WH-TEST-NONE", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
+                .isEqualTo(new SalesOrderReceivedSummary(0, 0));
+    }
+
+    @Test
+    @DisplayName("상태별 건수는 요청일 범위(양 끝 포함) 안의 발주만 상태마다 묶어 센다")
+    void countByStatus_groupsByStatusInPeriod() {
+        // 로컬 DB의 기존 데이터와 겹치지 않도록 아주 오래된 날짜를 씀
+        LocalDate base = LocalDate.of(1999, 1, 1);
+        // 기간은 base ~ base+2. 시작일과 종료일은 포함
+        saveRequested("SO-TEST-C1", base, SalesOrderStatus.REQUESTED);
+        saveRequested("SO-TEST-C2", base.plusDays(2), SalesOrderStatus.REQUESTED);
+        saveRequested("SO-TEST-C3", base.plusDays(1), SalesOrderStatus.APPROVED);
+        saveRequested("SO-TEST-C4", base.plusDays(2), SalesOrderStatus.CANCELED);
+        // 기간 밖
+        saveRequested("SO-TEST-C5", base.minusDays(1), SalesOrderStatus.REQUESTED);
+        saveRequested("SO-TEST-C6", base.plusDays(3), SalesOrderStatus.APPROVED);
+
+        // 건수가 없는 상태(REJECTED, RECEIVED)는 행이 나오지 않음. 0 채우기는 Service가 함
+        assertThat(salesOrderRepository.countByStatus(base, base.plusDays(2)))
+                .containsExactlyInAnyOrder(
+                        new SalesOrderStatusCount(SalesOrderStatus.REQUESTED, 2),
+                        new SalesOrderStatusCount(SalesOrderStatus.APPROVED, 1),
+                        new SalesOrderStatusCount(SalesOrderStatus.CANCELED, 1));
+    }
+
+    private void saveRequested(String soNumber, LocalDate requestedAt, SalesOrderStatus status) {
+        SalesOrder order = SalesOrder.request(soNumber, "WH-HQ-001", BRANCH_A,
+                requestedAt, SalesOrderPriority.NORMAL, requestedAt.plusDays(3),
+                "BR003", null, "key-" + soNumber, "hash");
+        ReflectionTestUtils.setField(order, "status", status);
+        salesOrderRepository.save(order);
+    }
+
+    private void saveReceived(String soNumber, String toWarehouseCode, LocalDate receivedAt,
+                              long unitPrice, int quantity) {
+        SalesOrder order = SalesOrder.request(soNumber, "WH-HQ-001", toWarehouseCode,
+                TODAY.minusDays(7), SalesOrderPriority.NORMAL, TODAY,
+                "BR003", null, "key-" + soNumber, "hash");
+        order.addLine("OIL-FLT-001", "오일 필터", unitPrice, quantity);
+        order.approve("HQ001", TODAY.minusDays(6));
+        order.receive(receivedAt);
+        salesOrderRepository.save(order);
+    }
+
+    private void saveApproved(String soNumber, LocalDate desiredDate) {
+        SalesOrder order = SalesOrder.request(soNumber, "WH-HQ-001", BRANCH_A,
+                TODAY.minusDays(7), SalesOrderPriority.NORMAL, desiredDate,
+                "BR003", null, "key-" + soNumber, "hash");
+        order.approve("HQ001", TODAY.minusDays(6));
+        salesOrderRepository.save(order);
     }
 }
