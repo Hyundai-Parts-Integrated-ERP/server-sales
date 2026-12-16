@@ -18,4 +18,14 @@ public class InventorySummaryClient {
                 .retrieve()
                 .body(DashboardSummaryResponse.Inventory.class);
     }
+
+    public DashboardSummaryResponse.Inventory getSummary(String branchCode) {
+        // 지점 대시보드는 그 지점 창고의 재고만 보여야 해서 branchCode를 보냄
+        return inventoryRestClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/internal/stocks/summary")
+                        .queryParam("branchCode", branchCode)
+                        .build())
+                .retrieve()
+                .body(DashboardSummaryResponse.Inventory.class);
+    }
 }

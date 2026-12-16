@@ -1,5 +1,6 @@
 package com.allright.serversales.dashboard.controller.docs;
 
+import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
@@ -14,7 +15,9 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
 
-@Tag(name = "Dashboard", description = "본사 대시보드 KPI · 할 일 목록 조회")
+import java.time.LocalDate;
+
+@Tag(name = "Dashboard", description = "본사 대시보드 KPI · 할 일 목록, 지점 운영 요약 조회")
 public interface DashboardControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -256,4 +259,104 @@ public interface DashboardControllerDocs {
 
             @Parameter(description = "조회할 탭. 생략하면 3탭 전부 조회하고, 보내면 그 탭만 채우고 나머지는 null임", example = "DELAYED")
             DashboardTodoType type);
+
+    @Operation(summary = "지점 운영 요약",
+            description = """
+            지점 대시보드에서 자기 지점의 재고 부족, 입고 대기, 기간 내 입고 실적을 한 번에 조회함
+            - 지점(`BRANCH`)만 조회 가능하고 본사(`HQ`)는 403 `FORBIDDEN`임. 조회 범위는 `X-Tenancy-Code`의 지점 창고로 고정됨
+            - `from`, `to`는 도착 확인일 기준 기간이며 양 끝 날짜를 포함함. 생략하면 이번 달 1일부터 오늘까지임
+            - `lowStockSkuCount`, `outOfStockSkuCount`는 Inventory에서 가져온 자기 지점 창고의 현재 재고 부족, 품절 SKU 수임
+            - `awaitingReceiptCount`는 도착 확인을 기다리는 `APPROVED` 발주 수이며 기간과 무관한 현재 값임
+            - `receivedOrderCount`는 기간 안에 도착 확인한 `RECEIVED` 발주 수이고, `receivedSupplyAmount`는 그 발주들의 공급가액 합계(원)임. 도착 확인일이 기록되기 전에 입고된 발주는 포함되지 않음
+            - Inventory 호출이 실패하면 `lowStockSkuCount`, `outOfStockSkuCount`만 `null`이고 `unavailableServices`에 `inventory`를 넣어 200으로 응답함
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = BranchDashboardResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "전체 성공", value = """
+                                            {
+                                                "lowStockSkuCount": 2,
+                                                "outOfStockSkuCount": 1,
+                                                "awaitingReceiptCount": 1,
+                                                "receivedOrderCount": 7,
+                                                "receivedSupplyAmount": 1240000,
+                                                "asOf": "2026-12-16T10:30:00+09:00",
+                                                "unavailableServices": []
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Inventory 조회 실패", value = """
+                                            {
+                                                "lowStockSkuCount": null,
+                                                "outOfStockSkuCount": null,
+                                                "awaitingReceiptCount": 1,
+                                                "receivedOrderCount": 7,
+                                                "receivedSupplyAmount": 1240000,
+                                                "asOf": "2026-12-16T10:30:00+09:00",
+                                                "unavailableServices": ["inventory"]
+                                            }
+                                            """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "- `VALIDATION_ERROR`: `from`이 `to`보다 늦거나 날짜 형식(`yyyy-MM-dd`)이 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                    {
+                                        "code": "VALIDATION_ERROR",
+                                        "message": "입력값을 확인해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "from", "reason": "to보다 늦을 수 없습니다." }
+                                        ]
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 지점(`BRANCH`)이 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    BranchDashboardResponse getBranchSummary(
+            @Parameter(description = "소속 유형. `BRANCH`만 조회 가능함. Gateway가 채움", example = "BRANCH")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. 조회할 지점 창고 코드이며 Gateway가 채움", example = "WH-BR-001")
+            String tenancyCode,
+
+            @Parameter(description = "조회 시작일(도착 확인일 기준, 포함). 생략하면 이번 달 1일임", example = "2026-12-01")
+            LocalDate from,
+
+            @Parameter(description = "조회 종료일(도착 확인일 기준, 포함). 생략하면 오늘임", example = "2026-12-16")
+            LocalDate to);
 }

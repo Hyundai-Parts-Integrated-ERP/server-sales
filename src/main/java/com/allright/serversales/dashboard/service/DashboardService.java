@@ -4,16 +4,19 @@ import com.allright.serversales.dashboard.client.InventorySummaryClient;
 import com.allright.serversales.dashboard.client.ProcurementSummaryClient;
 import com.allright.serversales.dashboard.client.ProcurementTodoClient;
 import com.allright.serversales.dashboard.client.WarehouseNameClient;
+import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
 import com.allright.serversales.global.auth.Tenancy;
 import com.allright.serversales.global.exception.BusinessException;
 import com.allright.serversales.global.exception.CommonErrorCode;
+import com.allright.serversales.global.exception.ErrorResponse;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderLine;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import lombok.RequiredArgsConstructor;
@@ -163,6 +166,42 @@ public class DashboardService {
         }
 
         return new DashboardTodosResponse(approvalPending, receiptPending, delayed, unavailableServices);
+    }
+
+    public BranchDashboardResponse getBranchSummary(Tenancy tenancy, LocalDate from, LocalDate to) {
+        // 지점 담당자 화면이라 본사는 막음. 집계 전에 먼저 거절
+        if (!tenancy.isBranch()) {
+            throw new BusinessException(CommonErrorCode.FORBIDDEN);
+        }
+
+        // 기간을 생략하면 이번 달 1일부터 오늘까지로 봄
+        LocalDate today = LocalDate.now(clock);
+        LocalDate periodTo = to != null ? to : today;
+        LocalDate periodFrom = from != null ? from : today.withDayOfMonth(1);
+        // 기본 값을 채운 뒤 비교해야 to만 과거로 보낸 경우도 걸러짐
+        if (periodFrom.isAfter(periodTo)) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("from", "to보다 늦을 수 없습니다.")));
+        }
+
+        // 지점이면 getKpi가 자기 지점만 집계함. 입고 대기는 기간과 무관한 현재 건수라 기간을 넘기지 않음
+        long awaitingReceiptCount = salesOrderService.getKpi(tenancy).approvedCount();
+
+        // 지점 코드는 헤더에서 온 값이라 다른 지점을 조회할 수 없음
+        SalesOrderReceivedSummary received = salesOrderRepository.sumReceived(
+                tenancy.code(), periodFrom, periodTo);
+
+        // Inventory가 죽어도 발주 값은 Sales 자체 데이터라 재고 필드만 null로 두고 200을 줌
+        List<String> unavailableServices = new ArrayList<>();
+        DashboardSummaryResponse.Inventory inventory = fetch("inventory",
+                () -> inventorySummaryClient.getSummary(tenancy.code()), unavailableServices);
+
+        return new BranchDashboardResponse(
+                inventory != null ? Long.valueOf(inventory.lowStockCount()) : null,
+                inventory != null ? Long.valueOf(inventory.outOfStockCount()) : null,
+                awaitingReceiptCount,
+                received.orderCount(), received.supplyAmount(),
+                OffsetDateTime.now(clock), unavailableServices);
     }
 
     // 탭마다 기준 날짜가 달라서(요청일, 승인일) 날짜만 바깥에서 받음
