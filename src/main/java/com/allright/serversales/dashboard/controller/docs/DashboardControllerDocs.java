@@ -1,6 +1,7 @@
 package com.allright.serversales.dashboard.controller.docs;
 
 import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
+import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
@@ -17,7 +18,7 @@ import org.springframework.http.MediaType;
 
 import java.time.LocalDate;
 
-@Tag(name = "Dashboard", description = "본사 대시보드 KPI · 할 일 목록, 지점 운영 요약 조회")
+@Tag(name = "Dashboard", description = "본사 대시보드 KPI · 할 일 목록 · 차트, 지점 운영 요약 조회")
 public interface DashboardControllerDocs {
 
     String JSON = MediaType.APPLICATION_JSON_VALUE;
@@ -359,4 +360,126 @@ public interface DashboardControllerDocs {
 
             @Parameter(description = "조회 종료일(도착 확인일 기준, 포함). 생략하면 오늘임", example = "2026-12-16")
             LocalDate to);
+
+    @Operation(summary = "본사 대시보드 차트",
+            description = """
+            본사 대시보드의 차트 3종(일별 입출고, 발주 상태별 건수, 구매 주문 상태별 건수)을 한 번에 조회함
+            - 본사(`HQ`)만 조회 가능하고 지점(`BRANCH`)은 403 `FORBIDDEN`임
+            - `days`는 오늘을 포함한 조회 일수이며 생략하면 7임. 1 이상 30 이하만 가능하고 벗어나면 400 `VALIDATION_ERROR`임
+            - `dailyMovements`는 Inventory의 입고(`INBOUND`), 출고(`OUTBOUND`) 이력 건수를 날짜별로 센 값임. 수량 합계가 아니라 이력 건수임
+            - `salesOrderStatus`는 요청일이 기간 안인 발주를 상태별로 센 값이며 건수가 없는 상태도 0으로 담음
+            - `purchaseOrderStatus`는 작성일이 기간 안인 구매 주문을 상태별로 센 값임
+            - Inventory나 Procurement 호출이 실패하면 해당 필드만 `null`이고 `unavailableServices`에 `inventory`, `procurement`를 넣어 200으로 응답함. 일부 날짜나 상태만 담지 않음
+            - `X-User-Role`은 Procurement 호출에 그대로 전달함
+            """)
+    @ApiResponses({
+            @ApiResponse(
+                    responseCode = "200",
+                    description = "조회 성공",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = DashboardChartsResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "전체 성공 (days=2)", value = """
+                                            {
+                                                "dailyMovements": [
+                                                    { "date": "2026-12-15", "inbound": 9, "outbound": 4 },
+                                                    { "date": "2026-12-16", "inbound": 12, "outbound": 7 }
+                                                ],
+                                                "salesOrderStatus": {
+                                                    "REQUESTED": 3,
+                                                    "APPROVED": 2,
+                                                    "REJECTED": 0,
+                                                    "RECEIVED": 5,
+                                                    "CANCELED": 1
+                                                },
+                                                "purchaseOrderStatus": {
+                                                    "DRAFT": 1,
+                                                    "CONFIRMED": 4,
+                                                    "RECEIVED": 6,
+                                                    "CANCELED": 0
+                                                },
+                                                "unavailableServices": []
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Inventory 조회 실패", value = """
+                                            {
+                                                "dailyMovements": null,
+                                                "salesOrderStatus": {
+                                                    "REQUESTED": 3,
+                                                    "APPROVED": 2,
+                                                    "REJECTED": 0,
+                                                    "RECEIVED": 5,
+                                                    "CANCELED": 1
+                                                },
+                                                "purchaseOrderStatus": {
+                                                    "DRAFT": 1,
+                                                    "CONFIRMED": 4,
+                                                    "RECEIVED": 6,
+                                                    "CANCELED": 0
+                                                },
+                                                "unavailableServices": ["inventory"]
+                                            }
+                                            """)
+                            })),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = """
+                    - `VALIDATION_ERROR`: `days`가 1 이상 30 이하가 아니거나 숫자가 아닌 경우
+                    - `VALIDATION_ERROR`: `X-User-Role` 헤더가 없는 경우""",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "VALIDATION_ERROR", value = """
+                                    {
+                                        "code": "VALIDATION_ERROR",
+                                        "message": "입력값을 확인해 주세요.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "days", "reason": "1 이상 30 이하여야 합니다." }
+                                        ]
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "401",
+                    description = "- `UNAUTHENTICATED`: `X-Tenancy-Type` 또는 `X-Tenancy-Code` 헤더가 없거나 빈 값인 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UNAUTHENTICATED", value = """
+                                    {
+                                        "code": "UNAUTHENTICATED",
+                                        "message": "인증이 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "403",
+                    description = "- `FORBIDDEN`: 소속이 본사(`HQ`)가 아닌 경우",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "FORBIDDEN", value = """
+                                    {
+                                        "code": "FORBIDDEN",
+                                        "message": "접근 권한이 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)))
+    })
+    DashboardChartsResponse getCharts(
+            @Parameter(description = "소속 유형. `HQ`만 조회 가능함. Gateway가 채움", example = "HQ")
+            String tenancyType,
+
+            @Parameter(description = "소속 코드. Gateway가 채움", example = "HQ")
+            String tenancyCode,
+
+            @Parameter(description = "사용자 역할. Procurement 호출에 그대로 전달함. Gateway가 채움", example = "HQ_MANAGER")
+            String role,
+
+            @Parameter(description = "조회 일수. 오늘을 포함하며 1 이상 30 이하만 가능함. 생략하면 7임", example = "7")
+            int days);
 }

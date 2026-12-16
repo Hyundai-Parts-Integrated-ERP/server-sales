@@ -1,10 +1,13 @@
 package com.allright.serversales.dashboard.service;
 
+import com.allright.serversales.dashboard.client.InventoryMovementClient;
 import com.allright.serversales.dashboard.client.InventorySummaryClient;
+import com.allright.serversales.dashboard.client.ProcurementStatusClient;
 import com.allright.serversales.dashboard.client.ProcurementSummaryClient;
 import com.allright.serversales.dashboard.client.ProcurementTodoClient;
 import com.allright.serversales.dashboard.client.WarehouseNameClient;
 import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
+import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
@@ -16,11 +19,14 @@ import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
+import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -36,6 +42,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -69,6 +76,12 @@ class DashboardServiceTest {
 
     @Mock
     private ProcurementTodoClient procurementTodoClient;
+
+    @Mock
+    private InventoryMovementClient inventoryMovementClient;
+
+    @Mock
+    private ProcurementStatusClient procurementStatusClient;
 
     @Spy
     private Clock clock = Clock.fixed(Instant.parse("2026-12-08T00:00:00Z"),
@@ -450,6 +463,101 @@ class DashboardServiceTest {
         assertThat(response.unavailableServices()).containsExactly("inventory");
         assertThat(response.awaitingReceiptCount()).isEqualTo(2);
         assertThat(response.receivedOrderCount()).isEqualTo(7);
+    }
+
+    @Test
+    @DisplayName("발주 상태별 건수는 오늘 포함 days일 기간으로 집계하고 건수가 없는 상태는 0으로 채운다")
+    void getCharts_salesOrderStatus_periodAndZeroFill() {
+        // 고정 시계의 오늘은 12-08이라 7일이면 12-02부터 12-08까지임
+        when(salesOrderRepository.countByStatus(LocalDate.of(2026, 12, 2), LocalDate.of(2026, 12, 8)))
+                .thenReturn(List.of(
+                        new SalesOrderStatusCount(SalesOrderStatus.REQUESTED, 3),
+                        new SalesOrderStatusCount(SalesOrderStatus.APPROVED, 2)));
+
+        DashboardChartsResponse response = dashboardService.getCharts(HQ, HQ_ROLE, 7);
+
+        assertThat(response.salesOrderStatus()).containsExactly(
+                entry(SalesOrderStatus.REQUESTED, 3L),
+                entry(SalesOrderStatus.APPROVED, 2L),
+                entry(SalesOrderStatus.REJECTED, 0L),
+                entry(SalesOrderStatus.RECEIVED, 0L),
+                entry(SalesOrderStatus.CANCELED, 0L));
+    }
+
+    @Test
+    @DisplayName("일별 입출고는 days일 동안 오래된 날부터 하루에 한 항목씩 입고와 출고 건수를 담는다")
+    void getCharts_dailyMovements_oneEntryPerDayOldestFirst() {
+        // 고정 시계의 오늘은 12-08이라 3일이면 12-06, 12-07, 12-08임
+        when(inventoryMovementClient.countInbound(LocalDate.of(2026, 12, 6))).thenReturn(5L);
+        when(inventoryMovementClient.countOutbound(LocalDate.of(2026, 12, 6))).thenReturn(1L);
+        when(inventoryMovementClient.countInbound(LocalDate.of(2026, 12, 7))).thenReturn(0L);
+        when(inventoryMovementClient.countOutbound(LocalDate.of(2026, 12, 7))).thenReturn(2L);
+        when(inventoryMovementClient.countInbound(LocalDate.of(2026, 12, 8))).thenReturn(4L);
+        when(inventoryMovementClient.countOutbound(LocalDate.of(2026, 12, 8))).thenReturn(3L);
+
+        DashboardChartsResponse response = dashboardService.getCharts(HQ, HQ_ROLE, 3);
+
+        assertThat(response.dailyMovements()).containsExactly(
+                new DashboardChartsResponse.DailyMovement(LocalDate.of(2026, 12, 6), 5, 1),
+                new DashboardChartsResponse.DailyMovement(LocalDate.of(2026, 12, 7), 0, 2),
+                new DashboardChartsResponse.DailyMovement(LocalDate.of(2026, 12, 8), 4, 3));
+        assertThat(response.unavailableServices()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("구매 주문 상태별 건수는 상태마다 같은 기간으로 조회해 DRAFT, CONFIRMED, RECEIVED, CANCELED 순서로 담는다")
+    void getCharts_purchaseOrderStatus_countsEachStatusInPeriod() {
+        LocalDate from = LocalDate.of(2026, 12, 2);
+        LocalDate to = LocalDate.of(2026, 12, 8);
+        when(procurementStatusClient.count(HQ_ROLE, "DRAFT", from, to)).thenReturn(1L);
+        when(procurementStatusClient.count(HQ_ROLE, "CONFIRMED", from, to)).thenReturn(4L);
+        when(procurementStatusClient.count(HQ_ROLE, "RECEIVED", from, to)).thenReturn(6L);
+        when(procurementStatusClient.count(HQ_ROLE, "CANCELED", from, to)).thenReturn(0L);
+
+        DashboardChartsResponse response = dashboardService.getCharts(HQ, HQ_ROLE, 7);
+
+        assertThat(response.purchaseOrderStatus()).containsExactly(
+                entry("DRAFT", 1L),
+                entry("CONFIRMED", 4L),
+                entry("RECEIVED", 6L),
+                entry("CANCELED", 0L));
+    }
+
+    // 동작 2에서 만든 실패 처리가 처음부터 통과함. Procurement 실패까지 함께 확인함
+    @Test
+    @DisplayName("Inventory와 Procurement 호출이 실패하면 해당 필드만 null이고 발주 상태 건수는 그대로 200 응답에 담는다")
+    void getCharts_externalFails_nullAndUnavailable() {
+        when(inventoryMovementClient.countInbound(any())).thenThrow(new ResourceAccessException("timeout"));
+        when(procurementStatusClient.count(eq(HQ_ROLE), any(), any(), any()))
+                .thenThrow(new ResourceAccessException("timeout"));
+
+        DashboardChartsResponse response = dashboardService.getCharts(HQ, HQ_ROLE, 7);
+
+        assertThat(response.dailyMovements()).isNull();
+        assertThat(response.purchaseOrderStatus()).isNull();
+        assertThat(response.salesOrderStatus()).hasSize(5);
+        assertThat(response.unavailableServices()).containsExactly("inventory", "procurement");
+    }
+
+    @Test
+    @DisplayName("지점은 차트를 조회할 수 없고 집계와 외부 호출도 하지 않는다")
+    void getCharts_branch_forbidden() {
+        assertThatThrownBy(() -> dashboardService.getCharts(BRANCH, "BRANCH_MANAGER", 7))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.FORBIDDEN));
+
+        verifyNoInteractions(salesOrderRepository, inventoryMovementClient, procurementStatusClient);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 31})
+    @DisplayName("조회 일수가 1~30을 벗어나면 400이고 집계와 외부 호출도 하지 않는다")
+    void getCharts_daysOutOfRange_badRequest(int days) {
+        assertThatThrownBy(() -> dashboardService.getCharts(HQ, HQ_ROLE, days))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_ERROR));
+
+        verifyNoInteractions(salesOrderRepository, inventoryMovementClient, procurementStatusClient);
     }
 
     private SalesOrder todoOrder(String soNumber, String toWarehouseCode) {

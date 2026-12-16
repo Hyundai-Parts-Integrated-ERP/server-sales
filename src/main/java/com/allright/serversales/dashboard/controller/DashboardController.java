@@ -2,6 +2,7 @@ package com.allright.serversales.dashboard.controller;
 
 import com.allright.serversales.dashboard.controller.docs.DashboardControllerDocs;
 import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
+import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
 import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
@@ -58,5 +59,17 @@ public class DashboardController implements DashboardControllerDocs {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         // 소속 헤더가 없으면 Tenancy.of가 401로 처리함. 역할 헤더는 Procurement를 부르지 않아 받지 않음
         return dashboardService.getBranchSummary(Tenancy.of(tenancyType, tenancyCode), from, to);
+    }
+
+    @Override
+    @GetMapping("/charts")
+    public DashboardChartsResponse getCharts(
+            @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
+            @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            // Procurement 호출에 그대로 전달함
+            @RequestHeader(AuthHeaders.ROLE) String role,
+            @RequestParam(defaultValue = "7") int days) {
+        // 소속 헤더가 없으면 Tenancy.of가 401로 처리함. 숫자가 아닌 days는 Spring이 400으로 처리함
+        return dashboardService.getCharts(Tenancy.of(tenancyType, tenancyCode), role, days);
     }
 }

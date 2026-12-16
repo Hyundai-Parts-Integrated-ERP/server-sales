@@ -5,6 +5,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
+import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -184,6 +185,36 @@ class SalesOrderRepositoryTest {
                 .isEqualTo(new SalesOrderReceivedSummary(2, 25000));
         assertThat(salesOrderRepository.sumReceived("WH-TEST-NONE", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
                 .isEqualTo(new SalesOrderReceivedSummary(0, 0));
+    }
+
+    @Test
+    @DisplayName("상태별 건수는 요청일 범위(양 끝 포함) 안의 발주만 상태마다 묶어 센다")
+    void countByStatus_groupsByStatusInPeriod() {
+        // 로컬 DB의 기존 데이터와 겹치지 않도록 아주 오래된 날짜를 씀
+        LocalDate base = LocalDate.of(1999, 1, 1);
+        // 기간은 base ~ base+2. 시작일과 종료일은 포함
+        saveRequested("SO-TEST-C1", base, SalesOrderStatus.REQUESTED);
+        saveRequested("SO-TEST-C2", base.plusDays(2), SalesOrderStatus.REQUESTED);
+        saveRequested("SO-TEST-C3", base.plusDays(1), SalesOrderStatus.APPROVED);
+        saveRequested("SO-TEST-C4", base.plusDays(2), SalesOrderStatus.CANCELED);
+        // 기간 밖
+        saveRequested("SO-TEST-C5", base.minusDays(1), SalesOrderStatus.REQUESTED);
+        saveRequested("SO-TEST-C6", base.plusDays(3), SalesOrderStatus.APPROVED);
+
+        // 건수가 없는 상태(REJECTED, RECEIVED)는 행이 나오지 않음. 0 채우기는 Service가 함
+        assertThat(salesOrderRepository.countByStatus(base, base.plusDays(2)))
+                .containsExactlyInAnyOrder(
+                        new SalesOrderStatusCount(SalesOrderStatus.REQUESTED, 2),
+                        new SalesOrderStatusCount(SalesOrderStatus.APPROVED, 1),
+                        new SalesOrderStatusCount(SalesOrderStatus.CANCELED, 1));
+    }
+
+    private void saveRequested(String soNumber, LocalDate requestedAt, SalesOrderStatus status) {
+        SalesOrder order = SalesOrder.request(soNumber, "WH-HQ-001", BRANCH_A,
+                requestedAt, SalesOrderPriority.NORMAL, requestedAt.plusDays(3),
+                "BR003", null, "key-" + soNumber, "hash");
+        ReflectionTestUtils.setField(order, "status", status);
+        salesOrderRepository.save(order);
     }
 
     private void saveReceived(String soNumber, String toWarehouseCode, LocalDate receivedAt,

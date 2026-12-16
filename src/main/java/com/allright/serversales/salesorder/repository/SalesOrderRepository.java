@@ -5,6 +5,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
+import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -61,6 +62,15 @@ public interface SalesOrderRepository
     SalesOrderReceivedSummary sumReceived(@Param("toWarehouseCode") String toWarehouseCode,
                                           @Param("from") LocalDate from,
                                           @Param("to") LocalDate to);
+
+    // 기간 양 끝 날짜를 포함함. 건수가 없는 상태는 행이 나오지 않아 0 채우기는 Service가 함
+    @Query("""
+                select new com.allright.serversales.salesorder.dto.SalesOrderStatusCount(o.status, count(o))
+                from SalesOrder o
+                where o.requestedAt between :from and :to
+                group by o.status
+            """)
+    List<SalesOrderStatusCount> countByStatus(@Param("from") LocalDate from, @Param("to") LocalDate to);
 
     default Page<SalesOrder> search(SalesOrderSearchCriteria criteria, Pageable pageable) {
         return findAll(SalesOrderSpecifications.matching(criteria), pageable);
