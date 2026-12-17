@@ -16,10 +16,13 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.*;
+import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.repository.SalesOrderSpecifications;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.MDC;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -34,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -46,6 +50,7 @@ public class SalesOrderService {
     private final WarehouseClient warehouseClient;
     private final StockClient stockClient;
     private final Clock clock;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
     public SalesOrderResponse create(Tenancy tenancy,
@@ -83,14 +88,19 @@ public class SalesOrderService {
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SUPPLY_WAREHOUSE_NOT_FOUND));
 
         List<SalesOrderCreateRequest.Line> lines = request.lines();
+        // 라인마다 호출하지 않고 한 번에 조회함
+        Map<String, ItemInfo> found = itemClient.lookup(
+                lines.stream().map(SalesOrderCreateRequest.Line::sku).toList());
         List<ItemInfo> items = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
-            int index = i;
-            items.add(itemClient.findBySku(lines.get(i).sku())
-                    .orElseThrow(() -> new BusinessException(
-                            SalesOrderErrorCode.ITEM_NOT_FOUND,
-                            List.of(new ErrorResponse.FieldViolation("lines[" + index + "].sku",
-                                    "존재하지 않는 SKU입니다.")))));
+            ItemInfo item = found.get(lines.get(i).sku());
+            // 단종 등으로 비활성인 부품은 새로 발주할 수 없어 없는 부품과 같게 막음
+            if (item == null || !item.active()) {
+                throw new BusinessException(SalesOrderErrorCode.ITEM_NOT_FOUND,
+                        List.of(new ErrorResponse.FieldViolation("lines[" + i + "].sku",
+                                item == null ? "존재하지 않는 SKU입니다." : "비활성 부품입니다.")));
+            }
+            items.add(item);
         }
 
         SalesOrderPriority priority = request.priority() == null
@@ -138,6 +148,11 @@ public class SalesOrderService {
         // 예약이 실패하면 예외가 나가므로 상태는 REQUESTED로 남음
         stockClient.reserve(order, employeeNumber);
         order.approve(employeeNumber, LocalDate.now(clock));
+
+        // 알림은 커밋 뒤 다른 스레드에서 보내므로 지금 요청의 추적 ID를 담아 둠
+        String traceId = MDC.get("traceId");
+        eventPublisher.publishEvent(new SalesOrderApprovedEvent(order.getSoNumber(), order.getToWarehouseCode(),
+                employeeNumber, traceId == null || traceId.isBlank() ? UUID.randomUUID().toString() : traceId));
 
         return toResponse(order);
     }

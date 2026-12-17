@@ -42,7 +42,8 @@ public interface SalesOrderControllerDocs {
             - 도착 희망일(`desiredDate`)은 필수이고 오늘부터 60일 후까지만 지정 가능함
             - 긴급도(`priority`)는 `NORMAL`, `URGENT` 중 하나이고 생략하면 `NORMAL`로 저장됨
             - 요청자(`requestedBy`)는 본문이 아니라 `X-Employee-Number` 헤더 값으로 저장됨
-            - 라인의 품목명과 단가는 작성 시점 값으로 저장되고, 총액은 단가 × 수량의 합임
+            - 라인의 품목명과 단가는 작성 시점에 Item 서비스에서 조회한 값으로 저장되고, 총액은 단가 × 수량의 합임
+            - 비활성 부품은 발주할 수 없음
             - 같은 `Idempotency-Key`와 같은 본문으로 다시 요청하면 새로 만들지 않고 이전 결과를 같은 형식으로 돌려줌
             - 같은 `Idempotency-Key`에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
             """)
@@ -118,7 +119,7 @@ public interface SalesOrderControllerDocs {
             @ApiResponse(
                     responseCode = "404",
                     description = """
-                            - `ITEM_NOT_FOUND`: 요청 라인에 Item에 없는 SKU가 있는 경우. `errors`에 해당 라인의 위치가 담김
+                            - `ITEM_NOT_FOUND`: 요청 라인에 Item에 없거나 비활성인 SKU가 있는 경우. `errors`에 해당 라인의 위치와 이유(`존재하지 않는 SKU입니다.`, `비활성 부품입니다.`)가 담김
                             - `SUPPLY_WAREHOUSE_NOT_FOUND`: 요청 지점의 담당 창고가 없는 경우
                             """,
                     content = @Content(
@@ -157,6 +158,20 @@ public interface SalesOrderControllerDocs {
                                     {
                                         "code": "IDEMPOTENCY_KEY_REUSED",
                                         "message": "같은 요청 키로 다른 요청이 들어왔습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "- `UPSTREAM_UNAVAILABLE`: Item 또는 Inventory에 연결할 수 없거나 실패로 응답한 경우. 발주는 만들어지지 않으며 같은 요청을 다시 보내도 됨",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UPSTREAM_UNAVAILABLE", value = """
+                                    {
+                                        "code": "UPSTREAM_UNAVAILABLE",
+                                        "message": "연동 서비스에 일시적으로 연결할 수 없습니다.",
                                         "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
                                     }
                                     """)))
@@ -411,6 +426,7 @@ public interface SalesOrderControllerDocs {
             - 출고 창고의 가용 재고(현재고 - 예약 재고)가 부족하면 409 `INSUFFICIENT_STOCK`이며 `errors`에 부족한 `SKU@창고코드`가 담김. 이때 상태는 `REQUESTED`로 유지되고 예약도 반영되지 않음
             - 승인하면 상태가 `APPROVED`가 되고 승인자(`approvedBy`)는 `X-Employee-Number`, 승인일(`approvedAt`)은 Asia/Seoul 오늘 날짜로 저장됨
             - 예약은 SO 번호로 정한 키로 요청하므로 같은 SO를 다시 요청해도 재고는 한 번만 예약됨
+            - 승인이 저장된 뒤 도착 지점의 `BRANCH_MANAGER`, `BRANCH_STAFF`에게 `SO_SHIPPED` 알림을 보냄. 알림 실패는 승인 결과에 영향 없음
             - 본문은 없음
             """)
     @ApiResponses({
