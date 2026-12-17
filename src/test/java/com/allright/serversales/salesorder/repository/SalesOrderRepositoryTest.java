@@ -47,7 +47,7 @@ class SalesOrderRepositoryTest {
     }
 
     @Test
-    @DisplayName("KPI 집계는 지점 범위와 상태, 도착 희망일 조건을 지킨다")
+    @DisplayName("KPI 집계는 지점 범위와 상태, 도착 희망일 조건을 지키고 종료 상태 건수를 센다")
     void countKpi_scopeStatusAndDesiredDate() {
         // 본사 집계는 기존 데이터를 포함하므로 늘어난 만큼만 비교함
         SalesOrderKpiCount before = salesOrderRepository.countKpi(null, TODAY);
@@ -58,25 +58,30 @@ class SalesOrderRepositoryTest {
         save(2, BRANCH_A, SalesOrderStatus.APPROVED, yesterday);
         save(3, BRANCH_A, SalesOrderStatus.APPROVED, TODAY);
         save(4, BRANCH_A, SalesOrderStatus.APPROVED, TODAY.plusDays(1));
-        // 집계 대상이 아닌 상태
+        // 종료 상태: 입고 2, 거절 1, 취소 1. 희망일이 지나도 지연으로 세지 않음
         save(5, BRANCH_A, SalesOrderStatus.RECEIVED, yesterday);
         save(6, BRANCH_A, SalesOrderStatus.REJECTED, yesterday);
         save(7, BRANCH_A, SalesOrderStatus.CANCELED, yesterday);
-        // 지점 B: 요청 1, 승인 1(지연 1)
+        save(10, BRANCH_A, SalesOrderStatus.RECEIVED, TODAY);
+        // 지점 B: 요청 1, 승인 1(지연 1), 취소 1
         save(8, BRANCH_B, SalesOrderStatus.REQUESTED, TODAY);
         save(9, BRANCH_B, SalesOrderStatus.APPROVED, yesterday);
+        save(11, BRANCH_B, SalesOrderStatus.CANCELED, TODAY);
 
         assertThat(salesOrderRepository.countKpi(BRANCH_A, TODAY))
-                .isEqualTo(new SalesOrderKpiCount(1, 3, 1));
+                .isEqualTo(new SalesOrderKpiCount(1, 3, 1, 2, 1, 1));
         assertThat(salesOrderRepository.countKpi(BRANCH_B, TODAY))
-                .isEqualTo(new SalesOrderKpiCount(1, 1, 1));
+                .isEqualTo(new SalesOrderKpiCount(1, 1, 1, 0, 1, 0));
         assertThat(salesOrderRepository.countKpi(null, TODAY))
                 .isEqualTo(new SalesOrderKpiCount(
                         before.requestedCount() + 2,
                         before.approvedCount() + 4,
-                        before.delayedCount() + 2));
+                        before.delayedCount() + 2,
+                        before.receivedCount() + 2,
+                        before.canceledCount() + 2,
+                        before.rejectedCount() + 1));
         assertThat(salesOrderRepository.countKpi("WH-TEST-NONE", TODAY))
-                .isEqualTo(new SalesOrderKpiCount(0, 0, 0));
+                .isEqualTo(new SalesOrderKpiCount(0, 0, 0, 0, 0, 0));
     }
 
     @Test

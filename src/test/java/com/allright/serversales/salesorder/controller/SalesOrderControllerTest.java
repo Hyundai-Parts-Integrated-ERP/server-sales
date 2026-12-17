@@ -210,14 +210,17 @@ class SalesOrderControllerTest {
     @DisplayName("KPI를 200으로 조회한다")
     void getKpi_ok() throws Exception {
         when(salesOrderRepository.countKpi(eq("WH-BR-001"), any()))
-                .thenReturn(new SalesOrderKpiCount(1, 2, 0));
+                .thenReturn(new SalesOrderKpiCount(1, 2, 0, 7, 4, 5));
 
         mockMvc.perform(get(CREATE_URL + "/summary")
                         .header("X-Tenancy-Type", "BRANCH")
                         .header("X-Tenancy-Code", "WH-BR-001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.activeCount").value(3))
-                .andExpect(jsonPath("$.approvedCount").value(2));
+                .andExpect(jsonPath("$.approvedCount").value(2))
+                .andExpect(jsonPath("$.receivedCount").value(7))
+                .andExpect(jsonPath("$.canceledCount").value(4))
+                .andExpect(jsonPath("$.rejectedCount").value(5));
     }
 
     @Test

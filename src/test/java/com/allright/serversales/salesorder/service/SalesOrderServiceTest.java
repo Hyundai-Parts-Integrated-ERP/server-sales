@@ -452,21 +452,21 @@ class SalesOrderServiceTest {
     }
 
     @Test
-    @DisplayName("지점 KPI는 자기 지점만 집계하고 진행 중 건수는 요청과 승인의 합이다")
+    @DisplayName("지점 KPI는 자기 지점만 집계하고 진행 중 건수는 요청과 승인의 합이며 종료 상태 건수를 그대로 담는다")
     void getKpi_branch_ownScopeAndActiveSum() {
         when(salesOrderRepository.countKpi("WH-BR-001", LocalDate.of(2026, 12, 8)))
-                .thenReturn(new SalesOrderKpiCount(1, 2, 1));
+                .thenReturn(new SalesOrderKpiCount(1, 2, 1, 7, 4, 5));
 
         SalesOrderKpiResponse response = salesOrderService.getKpi(BRANCH);
 
-        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1));
+        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1, 7, 4, 5));
     }
 
     @Test
     @DisplayName("본사 KPI는 전체 지점을 집계한다")
     void getKpi_hq_allBranches() {
         when(salesOrderRepository.countKpi(null, LocalDate.of(2026, 12, 8)))
-                .thenReturn(new SalesOrderKpiCount(4, 5, 0));
+                .thenReturn(new SalesOrderKpiCount(4, 5, 0, 0, 0, 0));
 
         SalesOrderKpiResponse response = salesOrderService.getKpi(new Tenancy("HQ", "HQ"));
 
@@ -477,11 +477,11 @@ class SalesOrderServiceTest {
     @DisplayName("내부 KPI는 요청한 지점 창고만 집계한다")
     void getBranchKpi_countsRequestedBranchOnly() {
         when(salesOrderRepository.countKpi("WH-BR-001", LocalDate.of(2026, 12, 8)))
-                .thenReturn(new SalesOrderKpiCount(1, 2, 1));
+                .thenReturn(new SalesOrderKpiCount(1, 2, 1, 7, 4, 5));
 
         SalesOrderKpiResponse response = salesOrderService.getBranchKpi("WH-BR-001");
 
-        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1));
+        assertThat(response).isEqualTo(new SalesOrderKpiResponse(3, 1, 2, 1, 7, 4, 5));
     }
 
     private static final Tenancy HQ = new Tenancy("HQ", "HQ");

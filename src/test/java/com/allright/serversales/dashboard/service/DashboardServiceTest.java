@@ -93,7 +93,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("본사는 전체 지점의 요청 건수와 승인 건수를 받는다")
     void getSummary_hq_returnsSalesKpi() {
-        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         // 두 서비스가 정상일 때만 unavailableServices가 비므로 값을 채워 둠
         when(inventorySummaryClient.getSummary())
                 .thenReturn(new DashboardSummaryResponse.Inventory(0, 0, 0, 0));
@@ -112,7 +112,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("본사는 Inventory의 재고 KPI 4종을 함께 받는다")
     void getSummary_hq_includesInventoryKpi() {
-        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(0, 0, 0, 0));
+        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(0, 0, 0, 0, 0, 0, 0));
         when(inventorySummaryClient.getSummary())
                 .thenReturn(new DashboardSummaryResponse.Inventory(40, 4, 3, 2));
 
@@ -125,7 +125,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("본사는 요청자의 역할을 Procurement에 넘겨 구매 KPI 2종을 받는다")
     void getSummary_hq_includesProcurementKpi() {
-        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(0, 0, 0, 0));
+        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(0, 0, 0, 0, 0, 0, 0));
         when(procurementSummaryClient.getSummary(HQ_ROLE))
                 .thenReturn(new DashboardSummaryResponse.Procurement(4, 1));
 
@@ -138,7 +138,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("Inventory 조회가 실패하면 재고 KPI만 null이고 나머지는 그대로 응답한다")
     void getSummary_inventoryDown_onlyInventoryIsNull() {
-        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(inventorySummaryClient.getSummary()).thenThrow(new ResourceAccessException("timeout"));
         when(procurementSummaryClient.getSummary(HQ_ROLE))
                 .thenReturn(new DashboardSummaryResponse.Procurement(4, 1));
@@ -155,7 +155,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("Inventory와 Procurement가 모두 실패해도 발주 KPI는 200으로 응답한다")
     void getSummary_bothDown_stillReturnsSalesKpi() {
-        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(inventorySummaryClient.getSummary()).thenThrow(new ResourceAccessException("timeout"));
         when(procurementSummaryClient.getSummary(HQ_ROLE))
                 .thenThrow(new ResourceAccessException("timeout"));
@@ -395,7 +395,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("지점은 자기 지점의 입고 대기(APPROVED) 건수를 받는다")
     void getBranchSummary_branch_awaitingReceiptCount() {
-        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(salesOrderRepository.sumReceived(eq("WH-BR-001"), any(), any()))
                 .thenReturn(new SalesOrderReceivedSummary(0, 0));
 
@@ -407,7 +407,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("지점은 지정한 기간의 입고 건수와 공급가액을 받는다")
     void getBranchSummary_branch_receivedInPeriod() {
-        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(salesOrderRepository.sumReceived("WH-BR-001", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 5)))
                 .thenReturn(new SalesOrderReceivedSummary(7, 1240000));
 
@@ -421,7 +421,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("기간을 생략하면 이번 달 1일부터 오늘까지로 집계한다")
     void getBranchSummary_noPeriod_defaultsToThisMonth() {
-        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         // 고정 시계의 오늘은 2026-12-08
         when(salesOrderRepository.sumReceived("WH-BR-001", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
                 .thenReturn(new SalesOrderReceivedSummary(2, 25000));
@@ -435,7 +435,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("지점은 자기 지점 창고의 재고 부족과 품절 SKU 수를 받는다")
     void getBranchSummary_branch_stockCounts() {
-        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(salesOrderRepository.sumReceived(eq("WH-BR-001"), any(), any()))
                 .thenReturn(new SalesOrderReceivedSummary(0, 0));
         when(inventorySummaryClient.getSummary("WH-BR-001"))
@@ -451,7 +451,7 @@ class DashboardServiceTest {
     @Test
     @DisplayName("Inventory 호출이 실패하면 재고 필드만 null이고 나머지는 그대로 200 응답에 담는다")
     void getBranchSummary_inventoryFails_nullAndUnavailable() {
-        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0));
+        when(salesOrderService.getKpi(BRANCH)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(salesOrderRepository.sumReceived(eq("WH-BR-001"), any(), any()))
                 .thenReturn(new SalesOrderReceivedSummary(7, 1240000));
         when(inventorySummaryClient.getSummary("WH-BR-001")).thenThrow(new ResourceAccessException("timeout"));
