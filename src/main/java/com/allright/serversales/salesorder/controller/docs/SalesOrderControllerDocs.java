@@ -189,6 +189,7 @@ public interface SalesOrderControllerDocs {
             - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 집계함. `approvedCount`는 도착 대기 건수임
             - `activeCount`는 `REQUESTED`와 `APPROVED` 건수의 합임
             - `delayedCount`는 도착 희망일이 지난 `APPROVED` 건수이고 Asia/Seoul 날짜 기준임
+            - `receivedCount`, `canceledCount`, `rejectedCount`는 각각 `RECEIVED`, `CANCELED`, `REJECTED` 건수임
             - 요청일 기간 제한 없이 집계하므로, 기본 90일만 조회하는 목록의 건수와 다를 수 있음
             """)
     @ApiResponses({
