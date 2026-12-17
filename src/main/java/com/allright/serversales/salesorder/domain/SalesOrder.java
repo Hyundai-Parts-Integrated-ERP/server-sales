@@ -92,6 +92,10 @@ public class SalesOrder {
     @Formula("(select coalesce(sum(l.quantity), 0) from sales_order_lines l where l.sales_order_id = id)")
     private long totalQuantity;
 
+    // 목록에서 라인을 하나씩 불러오면 발주마다 쿼리가 늘어나므로(N+1), lineCount처럼 목록 조회 한 번에 함께 읽음
+    @Formula("(select l.name_snapshot from sales_order_lines l where l.sales_order_id = id and l.line_no = 1)")
+    private String firstItemName;
+
     public static SalesOrder request(String soNumber, String fromWarehouseCode,
                                      String toWarehouseCode, LocalDate requestedAt, SalesOrderPriority priority,
                                      LocalDate desiredDate, String requestedBy, String note, String idempotencyKey, String requestHash) {

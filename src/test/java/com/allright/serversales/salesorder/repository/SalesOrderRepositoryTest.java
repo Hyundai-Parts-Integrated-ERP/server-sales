@@ -6,6 +6,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
+import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -207,6 +208,30 @@ class SalesOrderRepositoryTest {
                         new SalesOrderStatusCount(SalesOrderStatus.REQUESTED, 2),
                         new SalesOrderStatusCount(SalesOrderStatus.APPROVED, 1),
                         new SalesOrderStatusCount(SalesOrderStatus.CANCELED, 1));
+    }
+
+    @Test
+    @DisplayName("목록 항목은 첫 번째 라인의 품목명과 총액, 승인일, 입고일을 담는다")
+    void summaryResponse_firstLineNameAmountAndDates() {
+        SalesOrder order = SalesOrder.request("SO-TEST-NAME", "WH-HQ-001", BRANCH_A,
+                TODAY.minusDays(3), SalesOrderPriority.NORMAL, TODAY.plusDays(3),
+                "BR003", null, "name-test", "hash");
+        order.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
+        order.addLine("AIR-FLT-002", "에어필터", 4500L, 1);
+        order.approve("HQ001", TODAY.minusDays(2));
+        order.receive(TODAY);
+        salesOrderRepository.save(order);
+        // @Formula 값은 DB에서 다시 읽을 때 채워지므로 영속성 컨텍스트를 비움
+        entityManager.flush();
+        entityManager.clear();
+
+        SalesOrder found = salesOrderRepository.findBySoNumber("SO-TEST-NAME").orElseThrow();
+        SalesOrderSummaryResponse response = SalesOrderSummaryResponse.from(found, TODAY);
+
+        assertThat(response.name()).isEqualTo("오일필터");
+        assertThat(response.totalAmount()).isEqualTo(3200L * 2 + 4500L);
+        assertThat(response.approvedAt()).isEqualTo(TODAY.minusDays(2));
+        assertThat(response.receivedAt()).isEqualTo(TODAY);
     }
 
     private void saveRequested(String soNumber, LocalDate requestedAt, SalesOrderStatus status) {
