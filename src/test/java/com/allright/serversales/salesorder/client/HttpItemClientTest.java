@@ -52,7 +52,7 @@ class HttpItemClientTest {
         Map<String, ItemInfo> result = client.lookup(List.of("OIL-FLT-001", "OIL-FLT-001", "NO-SUCH"));
 
         assertThat(result).containsExactly(
-                Map.entry("OIL-FLT-001", new ItemInfo("OIL-FLT-001", "오일필터", 3200L, true)));
+                Map.entry("OIL-FLT-001", new ItemInfo("OIL-FLT-001", "오일필터", "EA", 3200L, true)));
         server.verify();
     }
 
