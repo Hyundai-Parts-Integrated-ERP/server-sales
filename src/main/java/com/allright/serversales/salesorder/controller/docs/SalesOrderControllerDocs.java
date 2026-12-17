@@ -8,6 +8,7 @@ import com.allright.serversales.salesorder.dto.SalesOrderAvailabilityResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderCancelRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.SalesOrderReceiveRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderRejectRequest;
 import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
@@ -42,7 +43,8 @@ public interface SalesOrderControllerDocs {
             - 도착 희망일(`desiredDate`)은 필수이고 오늘부터 60일 후까지만 지정 가능함
             - 긴급도(`priority`)는 `NORMAL`, `URGENT` 중 하나이고 생략하면 `NORMAL`로 저장됨
             - 요청자(`requestedBy`)는 본문이 아니라 `X-Employee-Number` 헤더 값으로 저장됨
-            - 라인의 품목명과 단가는 작성 시점 값으로 저장되고, 총액은 단가 × 수량의 합임
+            - 라인의 품목명과 단가는 작성 시점에 Item 서비스에서 조회한 값으로 저장되고, 총액은 단가 × 수량의 합임
+            - 비활성 부품은 발주할 수 없음
             - 같은 `Idempotency-Key`와 같은 본문으로 다시 요청하면 새로 만들지 않고 이전 결과를 같은 형식으로 돌려줌
             - 같은 `Idempotency-Key`에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
             """)
@@ -118,7 +120,7 @@ public interface SalesOrderControllerDocs {
             @ApiResponse(
                     responseCode = "404",
                     description = """
-                            - `ITEM_NOT_FOUND`: 요청 라인에 Item에 없는 SKU가 있는 경우. `errors`에 해당 라인의 위치가 담김
+                            - `ITEM_NOT_FOUND`: 요청 라인에 Item에 없거나 비활성인 SKU가 있는 경우. `errors`에 해당 라인의 위치와 이유(`존재하지 않는 SKU입니다.`, `비활성 부품입니다.`)가 담김
                             - `SUPPLY_WAREHOUSE_NOT_FOUND`: 요청 지점의 담당 창고가 없는 경우
                             """,
                     content = @Content(
@@ -159,6 +161,20 @@ public interface SalesOrderControllerDocs {
                                         "message": "같은 요청 키로 다른 요청이 들어왔습니다.",
                                         "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
                                     }
+                                    """))),
+
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "- `UPSTREAM_UNAVAILABLE`: Item 또는 Inventory에 연결할 수 없거나 실패로 응답한 경우. 발주는 만들어지지 않으며 같은 요청을 다시 보내도 됨",
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = @ExampleObject(name = "UPSTREAM_UNAVAILABLE", value = """
+                                    {
+                                        "code": "UPSTREAM_UNAVAILABLE",
+                                        "message": "연동 서비스에 일시적으로 연결할 수 없습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
                                     """)))
     })
     ResponseEntity<SalesOrderResponse> create(
@@ -189,6 +205,7 @@ public interface SalesOrderControllerDocs {
             - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 집계함. `approvedCount`는 도착 대기 건수임
             - `activeCount`는 `REQUESTED`와 `APPROVED` 건수의 합임
             - `delayedCount`는 도착 희망일이 지난 `APPROVED` 건수이고 Asia/Seoul 날짜 기준임
+            - `receivedCount`, `canceledCount`, `rejectedCount`는 각각 `RECEIVED`, `CANCELED`, `REJECTED` 건수임
             - 요청일 기간 제한 없이 집계하므로, 기본 90일만 조회하는 목록의 건수와 다를 수 있음
             """)
     @ApiResponses({
@@ -410,6 +427,7 @@ public interface SalesOrderControllerDocs {
             - 출고 창고의 가용 재고(현재고 - 예약 재고)가 부족하면 409 `INSUFFICIENT_STOCK`이며 `errors`에 부족한 `SKU@창고코드`가 담김. 이때 상태는 `REQUESTED`로 유지되고 예약도 반영되지 않음
             - 승인하면 상태가 `APPROVED`가 되고 승인자(`approvedBy`)는 `X-Employee-Number`, 승인일(`approvedAt`)은 Asia/Seoul 오늘 날짜로 저장됨
             - 예약은 SO 번호로 정한 키로 요청하므로 같은 SO를 다시 요청해도 재고는 한 번만 예약됨
+            - 승인이 저장된 뒤 도착 지점의 `BRANCH_MANAGER`, `BRANCH_STAFF`에게 `SO_SHIPPED` 알림을 보냄. 알림 실패는 승인 결과에 영향 없음
             - 본문은 없음
             """)
     @ApiResponses({
@@ -776,14 +794,20 @@ public interface SalesOrderControllerDocs {
 
     @Operation(summary = "발주 도착 입고 확인",
             description = """
-            지점이 승인된 발주 요청(SO)의 도착을 확인하고 재고를 옮김
+            지점이 승인된 발주 요청(SO)의 도착을 확인하고 라인별 도착 수량만큼 재고를 옮김
             - 요청한 지점(`BRANCH`)만 가능하고 본사(`HQ`)는 403 `FORBIDDEN`임
-            - `APPROVED` SO만 가능함. 다른 지점의 SO는 없는 것으로 보고 404를 응답함
-            - 요청 본문이 없고 승인 수량 전체를 받은 것으로 처리함. 수량 차이 기록은 지원하지 않음
-            - Inventory에 출고 창고의 현재고와 예약 차감을 먼저 요청하고, 이어서 지점 창고의 현재고 증가를 요청함. 둘 다 성공하면 `RECEIVED`로 바꿈
-            - Inventory 요청은 SO 번호로 고정한 명령 ID를 쓰므로 실패 후 같은 요청을 다시 보내도 재고가 한 번만 반영됨
-            - 어느 쪽 요청이든 실패하면 상태는 `APPROVED`로 유지됨
-            - `X-Employee-Number`는 재고 이동의 처리자로 전달됨
+            - `APPROVED` SO만 가능함. 이미 `RECEIVED`이면 409 `ALREADY_RECEIVED`, 그 외 상태는 409 `INVALID_STATUS_TRANSITION`. 다른 지점의 SO는 없는 것으로 보고 404를 응답함
+            - 본문을 생략하면 승인 수량 전량을 오늘 도착 창고로 받은 것으로 처리함
+            - 본문을 보내면 승인된 모든 라인의 `receivedQuantity`(0~승인 수량)를 한 번씩 보내야 함
+            - 승인 수량과 다른 라인이 하나라도 있으면 `discrepancyReasonCode`(`MISSING`, `DAMAGED`, `OTHER`)가 필수이고, `OTHER`면 `memo`도 필수임. 차이가 없으면 사유와 메모는 저장하지 않음
+            - 모든 라인을 0으로 받아도 사유가 있으면 처리되며 지점 재고는 늘지 않고 예약만 풀림
+            - `receivingWarehouseCode`는 자기 지점 창고만 가능하고 생략하면 발주의 도착 창고임
+            - `receivedDate`는 승인일부터 오늘까지 가능하고 생략하면 오늘(Asia/Seoul)임
+            - Inventory 처리 순서: 출고 창고에서 받은 수량만큼 현재고·예약 차감, 받지 못한 수량만큼 예약 해제, 수신 창고에 받은 수량만큼 증가. 모두 성공하면 `RECEIVED`로 바꿈
+            - Inventory 요청은 SO 번호로 고정한 명령 ID를 쓰므로 실패 후 같은 본문으로 다시 보내도 재고가 한 번만 반영됨
+            - 어느 요청이든 실패하면 상태는 `APPROVED`로 유지됨
+            - 수량 차이가 있으면 저장 뒤 `HQ_MANAGER`에게 `SO_RECEIVED_WITH_DISCREPANCY` 알림을 보냄. 알림 실패는 결과에 영향 없음
+            - `X-Employee-Number`는 도착 확인자(`receivedBy`)로 저장되고 재고 이동의 처리자로 전달됨
             """)
     @ApiResponses({
             @ApiResponse(
@@ -806,6 +830,37 @@ public interface SalesOrderControllerDocs {
                                         "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
                                     }
                                     """))),
+
+            @ApiResponse(
+                    responseCode = "400",
+                    description = """
+                            - `VALIDATION_ERROR`: 본문 형식 오류, 라인 누락·중복·없는 라인 번호, `OTHER` 사유에 메모 없음, 다른 지점 수신 창고, 범위를 벗어난 도착일
+                            - `QUANTITY_EXCEEDS_APPROVED`: 도착 수량이 승인 수량보다 많은 경우. `errors`에 해당 라인이 담김
+                            - `DISCREPANCY_REASON_REQUIRED`: 승인 수량과 다른 라인이 있는데 차이 사유가 없는 경우
+                            - `INACTIVE_WAREHOUSE`: 수신 창고가 비활성인 경우
+                            """,
+                    content = @Content(
+                            mediaType = JSON,
+                            schema = @Schema(implementation = ErrorResponse.class),
+                            examples = {
+                                    @ExampleObject(name = "QUANTITY_EXCEEDS_APPROVED", value = """
+                                    {
+                                        "code": "QUANTITY_EXCEEDS_APPROVED",
+                                        "message": "도착 수량이 승인 수량보다 많습니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47",
+                                        "errors": [
+                                            { "field": "lines[0].receivedQuantity", "reason": "승인 수량 50보다 많습니다." }
+                                        ]
+                                    }
+                                    """),
+                                    @ExampleObject(name = "DISCREPANCY_REASON_REQUIRED", value = """
+                                    {
+                                        "code": "DISCREPANCY_REASON_REQUIRED",
+                                        "message": "승인 수량과 다르게 받으면 차이 사유가 필요합니다.",
+                                        "traceId": "3f2c8a1e-7b4d-4e9a-9c21-5d6f0b8e1a47"
+                                    }
+                                    """)
+                            })),
 
             @ApiResponse(
                     responseCode = "403",
@@ -838,8 +893,10 @@ public interface SalesOrderControllerDocs {
             @ApiResponse(
                     responseCode = "409",
                     description = """
-                            - `INVALID_STATUS_TRANSITION`: SO가 `APPROVED` 상태가 아닌 경우
+                            - `ALREADY_RECEIVED`: 같은 지점의 다른 사용자가 먼저 도착을 확인한 경우
+                            - `INVALID_STATUS_TRANSITION`: SO가 `APPROVED`, `RECEIVED`가 아닌 경우
                             - `CONCURRENT_MODIFICATION`: 같은 SO를 다른 요청이 먼저 처리해 저장이 충돌한 경우. SO를 다시 조회한 뒤 재시도해야 함
+                            - `STOCK_COMMAND_BUSY`: 같은 SO의 재고 반영이 처리 중이거나 다른 수량으로 이미 들어가 있는 경우. 잠시 뒤 앞선 요청과 같은 본문으로 다시 보내야 함
                             """,
                     content = @Content(
                             mediaType = JSON,
@@ -863,7 +920,10 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "503",
-                    description = "- `UPSTREAM_UNAVAILABLE`: 출고 창고 차감 또는 지점 재고 증가 요청이 Inventory 연결 실패 등으로 실패한 경우. 상태는 `APPROVED`로 유지되며 같은 요청을 다시 보내도 됨",
+                    description = """
+                            - `STOCK_RESULT_PENDING`: Inventory 응답이 없어 재고 반영 여부를 알 수 없는 경우. 상태는 `APPROVED`로 유지되며 같은 본문으로 다시 보내야 함
+                            - `UPSTREAM_UNAVAILABLE`: Inventory가 실패로 응답한 경우. 상태는 `APPROVED`로 유지되며 같은 요청을 다시 보내도 됨
+                            """,
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -888,7 +948,10 @@ public interface SalesOrderControllerDocs {
             String employeeNumber,
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
-            String soNumber);
+            String soNumber,
+
+            @Valid
+            SalesOrderReceiveRequest request);
 
     @Operation(summary = "발주 요청 목록",
             description = """

@@ -11,6 +11,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.springframework.http.MediaType;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -123,8 +125,8 @@ class SalesOrderControllerTest {
     @DisplayName("작성 요청이 올바르면 201로 응답한다")
     void create_valid_created() throws Exception {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
-        when(itemClient.findBySku("OIL-FLT-001"))
-                .thenReturn(Optional.of(new ItemInfo("OIL-FLT-001", "오일필터", 3200L)));
+        when(itemClient.lookup(List.of("OIL-FLT-001")))
+                .thenReturn(Map.of("OIL-FLT-001", new ItemInfo("OIL-FLT-001", "오일필터", "EA", 3200L, true)));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
         when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -210,14 +212,17 @@ class SalesOrderControllerTest {
     @DisplayName("KPI를 200으로 조회한다")
     void getKpi_ok() throws Exception {
         when(salesOrderRepository.countKpi(eq("WH-BR-001"), any()))
-                .thenReturn(new SalesOrderKpiCount(1, 2, 0));
+                .thenReturn(new SalesOrderKpiCount(1, 2, 0, 7, 4, 5));
 
         mockMvc.perform(get(CREATE_URL + "/summary")
                         .header("X-Tenancy-Type", "BRANCH")
                         .header("X-Tenancy-Code", "WH-BR-001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.activeCount").value(3))
-                .andExpect(jsonPath("$.approvedCount").value(2));
+                .andExpect(jsonPath("$.approvedCount").value(2))
+                .andExpect(jsonPath("$.receivedCount").value(7))
+                .andExpect(jsonPath("$.canceledCount").value(4))
+                .andExpect(jsonPath("$.rejectedCount").value(5));
     }
 
     @Test
@@ -342,8 +347,8 @@ class SalesOrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("RECEIVED"));
 
-        verify(stockClient).shipReserved(any(), eq("BR003"));
-        verify(stockClient).increase(any(), eq("BR003"));
+        verify(stockClient).shipReserved(any(), anyList(), eq("BR003"));
+        verify(stockClient).increase(any(), eq("WH-BR-001"), anyList(), eq("BR003"));
     }
 
     @Test
@@ -358,5 +363,42 @@ class SalesOrderControllerTest {
                         .header("X-Employee-Number", "BR003"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("INVALID_STATUS_TRANSITION"));
+    }
+
+    @Test
+    @DisplayName("라인별 도착 수량과 차이 사유를 보내면 200과 저장된 도착 정보를 응답한다")
+    void receive_withDiscrepancy_ok() throws Exception {
+        SalesOrder order = orderTo("WH-BR-001");
+        order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        mockMvc.perform(post(URL + "/receive", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"discrepancyReason":"MISSING","lines":[{"lineNo":1,"receivedQuantity":1}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RECEIVED"))
+                .andExpect(jsonPath("$.receivedBy").value("BR003"))
+                .andExpect(jsonPath("$.discrepancyReasonCode").value("MISSING"))
+                .andExpect(jsonPath("$.lines[0].receivedQuantity").value(1));
+    }
+
+    @Test
+    @DisplayName("도착 수량이 음수면 400 VALIDATION_ERROR를 응답한다")
+    void receive_negativeQuantity_badRequest() throws Exception {
+        mockMvc.perform(post(URL + "/receive", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"lines":[{"lineNo":1,"receivedQuantity":-1}]}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
     }
 }

@@ -47,7 +47,7 @@ class SalesOrderInternalControllerTest {
     @DisplayName("내부 KPI는 소속 헤더 없이 지점의 건수를 200으로 응답한다")
     void getBranchKpi_withoutTenancyHeaders_ok() throws Exception {
         when(salesOrderRepository.countKpi(eq("WH-BR-001"), any()))
-                .thenReturn(new SalesOrderKpiCount(1, 2, 1));
+                .thenReturn(new SalesOrderKpiCount(1, 2, 1, 0, 0, 0));
 
         mockMvc.perform(get(SUMMARY_URL).param("branchCode", "WH-BR-001"))
                 .andExpect(status().isOk())

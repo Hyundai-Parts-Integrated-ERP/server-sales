@@ -14,7 +14,16 @@ public record SalesOrderKpiResponse(
         long approvedCount,
 
         @Schema(description = "지연 건수. 도착 희망일이 지난 `APPROVED`", example = "0")
-        long delayedCount
+        long delayedCount,
+
+        @Schema(description = "`RECEIVED` 건수. 도착 입고까지 끝난 발주", example = "12")
+        long receivedCount,
+
+        @Schema(description = "`CANCELED` 건수", example = "1")
+        long canceledCount,
+
+        @Schema(description = "`REJECTED` 건수", example = "2")
+        long rejectedCount
 ) {
 
     public static SalesOrderKpiResponse from(SalesOrderKpiCount count) {
@@ -22,6 +31,9 @@ public record SalesOrderKpiResponse(
                 count.requestedCount() + count.approvedCount(),
                 count.requestedCount(),
                 count.approvedCount(),
-                count.delayedCount());
+                count.delayedCount(),
+                count.receivedCount(),
+                count.canceledCount(),
+                count.rejectedCount());
     }
 }

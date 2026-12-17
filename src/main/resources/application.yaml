@@ -2,6 +2,13 @@ inventory:
   url: ${INVENTORY_SERVICE_URL:http://localhost:8083}
 procurement:
   url: ${PROCUREMENT_SERVICE_URL:http://localhost:8084}
+item:
+  url: ${ITEM_SERVICE_URL:http://localhost:8082}
+notification:
+  url: ${NOTIFICATION_SERVICE_URL:http://localhost:8086}
+internal:
+  # 비어 있어도 기동은 되게 둠(CI 테스트에 값이 없음). 이때 Item 호출은 401이라 503으로 응답함
+  token: ${INTERNAL_TOKEN:}
 
 spring:
   application:

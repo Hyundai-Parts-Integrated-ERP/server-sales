@@ -109,9 +109,10 @@ public class SalesOrderController implements SalesOrderControllerDocs {
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
             @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
             @RequestHeader(AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
-            @PathVariable String soNumber) {
+            @PathVariable String soNumber,
+            @RequestBody(required = false) SalesOrderReceiveRequest request) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
-        return salesOrderService.receive(tenancy, employeeNumber, soNumber);
+        return salesOrderService.receive(tenancy, employeeNumber, soNumber, request);
     }
 
     @Override
