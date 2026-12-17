@@ -11,6 +11,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.springframework.http.MediaType;
 import org.junit.jupiter.api.Test;
@@ -123,8 +124,8 @@ class SalesOrderControllerTest {
     @DisplayName("작성 요청이 올바르면 201로 응답한다")
     void create_valid_created() throws Exception {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
-        when(itemClient.findBySku("OIL-FLT-001"))
-                .thenReturn(Optional.of(new ItemInfo("OIL-FLT-001", "오일필터", 3200L)));
+        when(itemClient.lookup(List.of("OIL-FLT-001")))
+                .thenReturn(Map.of("OIL-FLT-001", new ItemInfo("OIL-FLT-001", "오일필터", 3200L, true)));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
         when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
