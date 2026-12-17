@@ -2,6 +2,7 @@ package com.allright.serversales.salesorder.event;
 
 import com.allright.serversales.notification.client.NotificationClient;
 import com.allright.serversales.notification.client.NotificationRequest;
+import com.allright.serversales.salesorder.domain.DiscrepancyReason;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,13 +22,13 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
-class SalesOrderShippedNotifierTest {
+class SalesOrderNotifierTest {
 
     @Mock
     NotificationClient notificationClient;
 
     @InjectMocks
-    SalesOrderShippedNotifier notifier;
+    SalesOrderNotifier notifier;
 
     final SalesOrderApprovedEvent event =
             new SalesOrderApprovedEvent("SO-2026-0012", "WH-BR-001", "HQ002", "trace-1");
@@ -53,5 +54,21 @@ class SalesOrderShippedNotifierTest {
                 .when(notificationClient).publish(any(), anyString(), anyString());
 
         assertThatCode(() -> notifier.onApproved(event)).doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("도착 수량 차이는 본사 관리자에게 SO_RECEIVED_WITH_DISCREPANCY로 보낸다")
+    void onReceivedWithDiscrepancy_publishesToHqManager() {
+        notifier.onReceivedWithDiscrepancy(new SalesOrderReceivedWithDiscrepancyEvent(
+                "SO-2026-0012", "BR003", DiscrepancyReason.DAMAGED, "trace-2"));
+
+        ArgumentCaptor<NotificationRequest> request = ArgumentCaptor.forClass(NotificationRequest.class);
+        verify(notificationClient).publish(request.capture(), eq("BR003"), eq("trace-2"));
+        assertThat(request.getValue()).isEqualTo(new NotificationRequest(
+                "SO_RECEIVED_WITH_DISCREPANCY", "HIGH",
+                new NotificationRequest.Recipients(List.of("HQ_MANAGER"), "HQ"),
+                "발주 도착 수량 차이", "SO-2026-0012 도착 수량이 승인 수량과 다릅니다. 사유: 파손",
+                "SALES_ORDER", "SO-2026-0012", List.of("INAPP"),
+                "sales:so-received-with-discrepancy:SO-2026-0012"));
     }
 }

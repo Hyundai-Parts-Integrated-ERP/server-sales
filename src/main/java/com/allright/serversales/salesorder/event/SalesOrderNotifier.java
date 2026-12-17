@@ -14,7 +14,7 @@ import java.util.List;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class SalesOrderShippedNotifier {
+public class SalesOrderNotifier {
 
     private final NotificationClient notificationClient;
 
@@ -39,6 +39,28 @@ public class SalesOrderShippedNotifier {
             ), event.approvedBy(), event.traceId());
         } catch (RuntimeException e) {
             log.warn("발주 출고 알림 실패 soNumber={} traceId={}", event.soNumber(), event.traceId(), e);
+        }
+    }
+
+    // 본사가 차이를 확인하고 필요하면 재고 조정으로 정정하도록 알림
+    @Async
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onReceivedWithDiscrepancy(SalesOrderReceivedWithDiscrepancyEvent event) {
+        try {
+            notificationClient.publish(new NotificationRequest(
+                    "SO_RECEIVED_WITH_DISCREPANCY",
+                    "HIGH",
+                    new NotificationRequest.Recipients(List.of("HQ_MANAGER"), "HQ"),
+                    "발주 도착 수량 차이",
+                    "%s 도착 수량이 승인 수량과 다릅니다. 사유: %s".formatted(event.soNumber(), event.reason().label()),
+                    "SALES_ORDER",
+                    event.soNumber(),
+                    List.of("INAPP"),
+                    // 도착 확인은 발주마다 한 번뿐이라 발주 번호로 중복을 막음
+                    "sales:so-received-with-discrepancy:" + event.soNumber()
+            ), event.receivedBy(), event.traceId());
+        } catch (RuntimeException e) {
+            log.warn("발주 도착 차이 알림 실패 soNumber={} traceId={}", event.soNumber(), event.traceId(), e);
         }
     }
 }

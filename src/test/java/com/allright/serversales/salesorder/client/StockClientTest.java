@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+import java.net.SocketTimeoutException;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -126,7 +127,7 @@ class StockClientTest {
                 .andExpect(jsonPath("$.lines[0].quantity").value(2))
                 .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
 
-        stockClient.shipReserved(order(), "BR003");
+        stockClient.shipReserved(order(), List.of(new StockClient.StockLine("OIL-FLT-001", 2)), "BR003");
 
         server.verify();
     }
@@ -143,7 +144,7 @@ class StockClientTest {
                 .andExpect(jsonPath("$.lines[0].quantity").value(2))
                 .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
 
-        stockClient.increase(order(), "BR003");
+        stockClient.increase(order(), "WH-BR-001", List.of(new StockClient.StockLine("OIL-FLT-001", 2)), "BR003");
 
         server.verify();
     }
@@ -212,5 +213,47 @@ class StockClientTest {
         assertThatThrownBy(() -> stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+    }
+
+    @Test
+    @DisplayName("받지 못한 수량의 예약 해제는 도착 입고와 같은 SO_RELEASE commandId로 요청한다")
+    void releaseRemaining_sendsGivenQuantities() {
+        server.expect(requestTo(RELEASE_URL))
+                .andExpect(jsonPath("$.commandId").value("SO_RELEASE:SO-2026-0012"))
+                .andExpect(jsonPath("$.lines[0].warehouseCode").value("WH-HQ-001"))
+                .andExpect(jsonPath("$.lines[0].quantity").value(1))
+                .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
+
+        stockClient.releaseRemaining(order(), List.of(new StockClient.StockLine("OIL-FLT-001", 1)), "BR003");
+
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("같은 commandId가 다른 내용으로 반영되어 있으면 STOCK_COMMAND_BUSY로 바꾼다")
+    void shipReserved_commandReused_busy() {
+        server.expect(requestTo(SHIP_RESERVED_URL))
+                .andRespond(withStatus(HttpStatus.CONFLICT)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"IDEMPOTENCY_KEY_REUSED\",\"message\":\"같은 명령 ID로 다른 요청이 들어왔습니다.\"}"));
+
+        assertThatThrownBy(() -> stockClient.shipReserved(order(),
+                List.of(new StockClient.StockLine("OIL-FLT-001", 1)), "BR003"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.STOCK_COMMAND_BUSY));
+    }
+
+    @Test
+    @DisplayName("응답을 받지 못해 반영 여부를 모르면 STOCK_RESULT_PENDING으로 바꾼다")
+    void increase_noResponse_pending() {
+        server.expect(requestTo(INCREASE_URL))
+                .andRespond(request -> {
+                    throw new SocketTimeoutException("Read timed out");
+                });
+
+        assertThatThrownBy(() -> stockClient.increase(order(), "WH-BR-001",
+                List.of(new StockClient.StockLine("OIL-FLT-001", 2)), "BR003"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(SalesOrderErrorCode.STOCK_RESULT_PENDING));
     }
 }

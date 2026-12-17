@@ -11,12 +11,15 @@ import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.StockAvailability;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
+import com.allright.serversales.salesorder.domain.DiscrepancyReason;
 import com.allright.serversales.salesorder.domain.RejectReason;
 import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderLine;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.*;
 import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
+import com.allright.serversales.salesorder.event.SalesOrderReceivedWithDiscrepancyEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.repository.SalesOrderSpecifications;
@@ -34,6 +37,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -124,7 +128,7 @@ public class SalesOrderService {
 
         for (int i = 0; i < lines.size(); i++) {
             ItemInfo item = items.get(i);
-            order.addLine(item.sku(), item.name(), item.unitPrice(), lines.get(i).quantity());
+            order.addLine(item.sku(), item.name(), item.unit(), item.unitPrice(), lines.get(i).quantity());
         }
 
         return toResponse(salesOrderRepository.save(order));
@@ -149,10 +153,8 @@ public class SalesOrderService {
         stockClient.reserve(order, employeeNumber);
         order.approve(employeeNumber, LocalDate.now(clock));
 
-        // 알림은 커밋 뒤 다른 스레드에서 보내므로 지금 요청의 추적 ID를 담아 둠
-        String traceId = MDC.get("traceId");
         eventPublisher.publishEvent(new SalesOrderApprovedEvent(order.getSoNumber(), order.getToWarehouseCode(),
-                employeeNumber, traceId == null || traceId.isBlank() ? UUID.randomUUID().toString() : traceId));
+                employeeNumber, currentTraceId()));
 
         return toResponse(order);
     }
@@ -226,7 +228,8 @@ public class SalesOrderService {
     }
 
     @Transactional
-    public SalesOrderResponse receive(Tenancy tenancy, String employeeNumber, String soNumber) {
+    public SalesOrderResponse receive(Tenancy tenancy, String employeeNumber, String soNumber,
+                                      SalesOrderReceiveRequest request) {
         SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
                 // 다른 지점 발주는 존재 여부도 알 수 없게 404 반환
                 .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))
@@ -237,21 +240,118 @@ public class SalesOrderService {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
+        // 같은 지점의 다른 사람이 먼저 확인한 경우를 다른 상태 오류와 구분해서 알림
+        if (order.getStatus() == SalesOrderStatus.RECEIVED) {
+            throw new BusinessException(SalesOrderErrorCode.ALREADY_RECEIVED);
+        }
         // 승인되어 예약된 발주만 도착할 수 있음
         if (order.getStatus() != SalesOrderStatus.APPROVED) {
             throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
         }
 
-        // Inventory가 먼저 성공해야 발주를 닫음. 실패하면 예외가 나가 APPROVED로 남고 재시도 할 수 있음
-        stockClient.shipReserved(order, employeeNumber);
+        LocalDate today = LocalDate.now(clock);
+        // 본문이 없으면 기존 화면처럼 승인 수량 전량을 오늘 도착 창고로 받은 것으로 봄
+        Map<Integer, Integer> received = request == null
+                ? order.getLines().stream().collect(Collectors.toMap(SalesOrderLine::getLineNo, SalesOrderLine::getQuantity))
+                : receivedQuantities(order, request.lines());
 
-        // 여기서 실패해도 재시도하면 shipReserved는 같은 commandId라 다시 차감되지 않고 증가만 이어서 처리됨
-        stockClient.increase(order, employeeNumber);
+        boolean discrepancy = order.getLines().stream()
+                .anyMatch(line -> received.get(line.getLineNo()) != line.getQuantity());
+        DiscrepancyReason reason = request == null ? null : request.discrepancyReasonCode();
+        String memo = request == null || request.memo() == null || request.memo().isBlank() ? null : request.memo();
+        if (discrepancy && reason == null) {
+            throw new BusinessException(SalesOrderErrorCode.DISCREPANCY_REASON_REQUIRED);
+        }
+        // OTHER는 코드만으로 이유를 알 수 없어 본사가 확인할 메모가 있어야 함
+        if (discrepancy && reason == DiscrepancyReason.OTHER && memo == null) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR, List.of(
+                    new ErrorResponse.FieldViolation("memo", "차이 사유가 기타이면 메모가 필요합니다.")));
+        }
 
-        // 기간 집계의 기준일이라 서버 시계의 오늘을 저장함
-        order.receive(LocalDate.now(clock));
+        String receivingWarehouse = request == null || request.receivingWarehouseCode() == null
+                || request.receivingWarehouseCode().isBlank()
+                ? order.getToWarehouseCode()
+                : request.receivingWarehouseCode();
+        // 다른 지점 창고로 재고를 넣으면 지점 재고가 맞지 않으므로 자기 지점 창고만 허용
+        if (!tenancy.canAccess(receivingWarehouse)) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR, List.of(
+                    new ErrorResponse.FieldViolation("receivingWarehouseCode", "자기 지점 창고만 지정할 수 있습니다.")));
+        }
+
+        LocalDate receivedDate = request == null || request.receivedDate() == null ? today : request.receivedDate();
+        // 승인 전에 도착할 수 없고 미래 날짜는 기간 집계를 어긋나게 함. 승인일이 없는 예전 발주는 상한만 검사
+        if (receivedDate.isAfter(today)
+                || (order.getApprovedAt() != null && receivedDate.isBefore(order.getApprovedAt()))) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR, List.of(
+                    new ErrorResponse.FieldViolation("receivedDate", "도착일은 승인일부터 오늘까지 가능합니다.")));
+        }
+
+        // 받은 수량만 출고 창고에서 빼고 지점에 더함. 받지 못한 수량의 예약은 풀어서 다른 발주가 쓸 수 있게 함
+        List<StockClient.StockLine> shipped = new ArrayList<>();
+        List<StockClient.StockLine> remaining = new ArrayList<>();
+        for (SalesOrderLine line : order.getLines()) {
+            int quantity = received.get(line.getLineNo());
+            if (quantity > 0) {
+                shipped.add(new StockClient.StockLine(line.getSku(), quantity));
+            }
+            if (line.getQuantity() - quantity > 0) {
+                remaining.add(new StockClient.StockLine(line.getSku(), line.getQuantity() - quantity));
+            }
+        }
+
+        // Inventory가 모두 성공해야 발주를 닫음. 중간에 실패하면 APPROVED로 남고, 같은 본문으로 재시도하면 commandId로 한 번만 반영됨
+        if (!shipped.isEmpty()) {
+            stockClient.shipReserved(order, shipped, employeeNumber);
+        }
+        if (!remaining.isEmpty()) {
+            stockClient.releaseRemaining(order, remaining, employeeNumber);
+        }
+        if (!shipped.isEmpty()) {
+            stockClient.increase(order, receivingWarehouse, shipped, employeeNumber);
+        }
+
+        // 차이가 없으면 사유와 메모는 의미가 없어 저장하지 않음
+        order.receive(employeeNumber, receivingWarehouse, receivedDate, received,
+                discrepancy ? reason : null, discrepancy ? memo : null);
+
+        if (discrepancy) {
+            eventPublisher.publishEvent(new SalesOrderReceivedWithDiscrepancyEvent(
+                    order.getSoNumber(), employeeNumber, reason, currentTraceId()));
+        }
 
         return toResponse(order);
+    }
+
+    // 승인된 모든 라인을 한 번씩 받아야 함. 일부만 보내면 받지 않은 라인의 예약이 처리되지 않음
+    private Map<Integer, Integer> receivedQuantities(SalesOrder order, List<SalesOrderReceiveRequest.Line> lines) {
+        Map<Integer, SalesOrderLine> approved = order.getLines().stream()
+                .collect(Collectors.toMap(SalesOrderLine::getLineNo, Function.identity()));
+        Map<Integer, Integer> received = new HashMap<>();
+        for (int i = 0; i < lines.size(); i++) {
+            SalesOrderReceiveRequest.Line line = lines.get(i);
+            SalesOrderLine target = approved.get(line.lineNo());
+            if (target == null || received.containsKey(line.lineNo())) {
+                throw new BusinessException(CommonErrorCode.VALIDATION_ERROR, List.of(
+                        new ErrorResponse.FieldViolation("lines[" + i + "].lineNo", "없거나 중복된 라인 번호입니다.")));
+            }
+            if (line.receivedQuantity() > target.getQuantity()) {
+                throw new BusinessException(SalesOrderErrorCode.QUANTITY_EXCEEDS_APPROVED, List.of(
+                        new ErrorResponse.FieldViolation("lines[" + i + "].receivedQuantity",
+                                "승인 수량 " + target.getQuantity() + "보다 많습니다.")));
+            }
+            received.put(line.lineNo(), line.receivedQuantity());
+        }
+        if (received.size() != approved.size()) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR, List.of(
+                    new ErrorResponse.FieldViolation("lines", "승인된 모든 라인을 보내야 합니다.")));
+        }
+        return received;
+    }
+
+    // 알림은 커밋 뒤 다른 스레드에서 보내므로 지금 요청의 추적 ID를 담아 둠
+    private String currentTraceId() {
+        String traceId = MDC.get("traceId");
+        return traceId == null || traceId.isBlank() ? UUID.randomUUID().toString() : traceId;
     }
 
     @Transactional(readOnly = true)
@@ -393,10 +493,15 @@ public class SalesOrderService {
                 order.getRejectReasonCode() == null ? null : order.getRejectReasonCode().name(),
                 order.getRejectMemo(),
                 order.getCancelReason(),
+                order.getReceivedBy(),
+                order.getReceivedAt(),
+                order.getReceivingWarehouseCode(),
+                order.getDiscrepancyReasonCode() == null ? null : order.getDiscrepancyReasonCode().name(),
+                order.getReceiveMemo(),
                 order.getLines().stream()
                         .map(l -> new SalesOrderResponse.Line(
-                                l.getLineNo(), l.getSku(), l.getNameSnapshot(),
-                                l.getUnitPriceSnapshot(), l.getQuantity()))
+                                l.getLineNo(), l.getSku(), l.getNameSnapshot(), l.getUnitSnapshot(),
+                                l.getUnitPriceSnapshot(), l.getQuantity(), l.getReceivedQuantity()))
                         .toList()
         );
     }
