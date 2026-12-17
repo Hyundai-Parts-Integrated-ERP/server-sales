@@ -42,7 +42,10 @@ public interface SalesOrderRepository
                     count(case when o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.REQUESTED then 1 end),
                     count(case when o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.APPROVED then 1 end),
                     count(case when o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.APPROVED
-                                and o.desiredDate < :today then 1 end))
+                                and o.desiredDate < :today then 1 end),
+                    count(case when o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.RECEIVED then 1 end),
+                    count(case when o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.CANCELED then 1 end),
+                    count(case when o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.REJECTED then 1 end))
                 from SalesOrder o
                 where :toWarehouseCode is null or o.toWarehouseCode = :toWarehouseCode
             """)

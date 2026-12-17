@@ -25,6 +25,7 @@ public interface SalesOrderInternalControllerDocs {
             - 소속 헤더 없이 `branchCode`의 지점 창고만 집계함
             - `activeCount`는 `REQUESTED`와 `APPROVED` 건수의 합임
             - `delayedCount`는 도착 희망일이 지난 `APPROVED` 건수이고 Asia/Seoul 날짜 기준임
+            - `receivedCount`, `canceledCount`, `rejectedCount`는 각각 `RECEIVED`, `CANCELED`, `REJECTED` 건수임
             - 요청일 기간 제한 없이 집계함
             - 없는 지점 코드는 모든 건수가 0임
             """)
