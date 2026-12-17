@@ -24,8 +24,10 @@ import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCondition;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
 import com.allright.serversales.salesorder.dto.SalesOrderSort;
+import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -35,6 +37,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -78,8 +81,11 @@ class SalesOrderServiceTest {
     @Mock
     private StockClient stockClient;
 
-    private static final ItemInfo OIL_FILTER = new ItemInfo("OIL-FLT-001", "오일필터", 3200L);
-    private static final ItemInfo AIR_FILTER = new ItemInfo("AIR-FLT-002", "에어필터", 4500L);
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
+
+    private static final ItemInfo OIL_FILTER = new ItemInfo("OIL-FLT-001", "오일필터", 3200L, true);
+    private static final ItemInfo AIR_FILTER = new ItemInfo("AIR-FLT-002", "에어필터", 4500L, true);
     private static final LocalDate DESIRED_DATE = LocalDate.of(2026, 12, 15);
     private static final String EMPLOYEE_NUMBER = "BR003";
 
@@ -100,7 +106,7 @@ class SalesOrderServiceTest {
 
     private void givenCreatable() {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
-        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
+        when(itemClient.lookup(List.of("OIL-FLT-001"))).thenReturn(Map.of("OIL-FLT-001", OIL_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
         when(salesOrderRepository.save(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
@@ -110,7 +116,7 @@ class SalesOrderServiceTest {
     @DisplayName("작성하면 REQUESTED 상태로 저장하고 SO 번호를 채번한다")
     void create_savesAsRequested() {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
-        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
+        when(itemClient.lookup(List.of("OIL-FLT-001"))).thenReturn(Map.of("OIL-FLT-001", OIL_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(12L);
         when(salesOrderRepository.save(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
@@ -128,8 +134,8 @@ class SalesOrderServiceTest {
     @DisplayName("라인에 품목명과 단가를 스냅샷하고 총액을 계산한다")
     void create_snapshotsLinesAndSumsTotal() {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
-        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
-        when(itemClient.findBySku("AIR-FLT-002")).thenReturn(Optional.of(AIR_FILTER));
+        when(itemClient.lookup(List.of("OIL-FLT-001", "AIR-FLT-002")))
+                .thenReturn(Map.of("OIL-FLT-001", OIL_FILTER, "AIR-FLT-002", AIR_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
         when(salesOrderRepository.save(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
@@ -155,6 +161,24 @@ class SalesOrderServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting(e -> ((BusinessException) e).getErrorCode())
                 .isEqualTo(CommonErrorCode.FORBIDDEN);
+
+        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+    }
+
+    @Test
+    @DisplayName("비활성 부품이 있으면 작성할 수 없다")
+    void create_inactiveItem_rejected() {
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
+        when(itemClient.lookup(List.of("OIL-FLT-001"))).thenReturn(Map.of("OIL-FLT-001",
+                new ItemInfo("OIL-FLT-001", "오일필터", 3200L, false)));
+
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER, "key-9",
+                request("OIL-FLT-001", 1)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.ITEM_NOT_FOUND);
+                    assertThat(e.getErrors()).singleElement()
+                            .satisfies(v -> assertThat(v.reason()).isEqualTo("비활성 부품입니다."));
+                });
 
         verify(salesOrderRepository, never()).save(any(SalesOrder.class));
     }
@@ -213,7 +237,7 @@ class SalesOrderServiceTest {
     @DisplayName("출고 창고는 지점의 담당 창고로 정한다")
     void create_usesSupplyWarehouseOfBranch() {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-002"));
-        when(itemClient.findBySku("OIL-FLT-001")).thenReturn(Optional.of(OIL_FILTER));
+        when(itemClient.lookup(List.of("OIL-FLT-001"))).thenReturn(Map.of("OIL-FLT-001", OIL_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
         when(salesOrderRepository.save(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
@@ -495,6 +519,22 @@ class SalesOrderServiceTest {
     }
 
     @Test
+    @DisplayName("승인하면 도착 지점 출고 알림용 승인 이벤트를 발행한다")
+    void approve_publishesApprovedEvent() {
+        SalesOrder order = requestedOrder();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        salesOrderService.approve(HQ, "HQ002", "SO-2026-0012");
+
+        ArgumentCaptor<SalesOrderApprovedEvent> event = ArgumentCaptor.forClass(SalesOrderApprovedEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().soNumber()).isEqualTo("SO-2026-0012");
+        assertThat(event.getValue().toWarehouseCode()).isEqualTo("WH-BR-001");
+        assertThat(event.getValue().approvedBy()).isEqualTo("HQ002");
+        assertThat(event.getValue().traceId()).isNotBlank();
+    }
+
+    @Test
     @DisplayName("승인하면 재고를 예약하고 승인자와 승인일을 남긴다")
     void approve_reservesStockAndApproves() {
         SalesOrder order = requestedOrder();
@@ -522,6 +562,7 @@ class SalesOrderServiceTest {
 
         assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
         assertThat(order.getApprovedBy()).isNull();
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test
