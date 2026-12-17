@@ -53,6 +53,21 @@ public record SalesOrderResponse(
         @Schema(description = "취소 사유. 취소되지 않았거나 지점이 사유 없이 취소했으면 null", example = "중복 작성", nullable = true)
         String cancelReason,
 
+        @Schema(description = "도착 확인자 사원번호. 도착 확인 전이나 이 기능 추가 전 확인된 발주는 null임", example = "BR003", nullable = true)
+        String receivedBy,
+
+        @Schema(description = "도착일. Asia/Seoul 날짜 기준이고 도착 확인 전에는 null임", example = "2026-12-17", nullable = true)
+        LocalDate receivedAt,
+
+        @Schema(description = "수신 창고 코드. 도착 확인 전이나 이 기능 추가 전 확인된 발주는 null임", example = "WH-BR-001", nullable = true)
+        String receivingWarehouseCode,
+
+        @Schema(description = "수량 차이 사유. `MISSING`, `DAMAGED`, `OTHER`. 차이가 없으면 null임", example = "DAMAGED", nullable = true)
+        String discrepancyReasonCode,
+
+        @Schema(description = "입고 메모. 차이가 없거나 메모가 없으면 null임", example = "박스 1개 파손", nullable = true)
+        String receiveMemo,
+
         @Schema(description = "SO 라인. 요청한 순서와 같음")
         List<Line> lines
 ) {
@@ -68,10 +83,16 @@ public record SalesOrderResponse(
         @Schema(description = "품목명. 작성 시점 값을 저장한 것으로 이후 바뀌지 않음", example = "오일필터")
         String name,
 
+        @Schema(description = "단위. 작성 시점 값이고 이 기능 추가 전에 만들어진 발주는 null임", example = "EA", nullable = true)
+        String unit,
+
         @Schema(description = "단가. 작성 시점 값을 저장한 것으로 이후 바뀌지 않음", example = "3200")
         long unitPrice,
 
-        @Schema(description = "요청 수량", example = "50")
-        int quantity
+        @Schema(description = "요청 수량. 승인하면 그대로 승인 수량이 됨", example = "50")
+        int quantity,
+
+        @Schema(description = "도착 수량. 도착 확인 전에는 null임", example = "48", nullable = true)
+        Integer receivedQuantity
     ) {}
 }

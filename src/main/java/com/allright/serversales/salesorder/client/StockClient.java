@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -64,37 +65,47 @@ public class StockClient {
         }
     }
 
-    // commandId가 SO 번호로 고정이라 재시도해도 차감이 한 번만 반영됨
-    public void shipReserved(SalesOrder order, String performedBy) {
-        StockCommandRequest request = buildRequest(order, SO_SHIPMENT, order.getFromWarehouseCode(), performedBy);
-
-        try {
-            inventoryRestClient.post()
-                    .uri("/internal/stocks/ship-reserved")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(request)
-                    .retrieve()
-                    .toBodilessEntity();
-        } catch (RestClientException e) {
-            // 예약이 이미 승인 때 확보되어 있어 재고 부족을 사용자에게 알릴 일이 없으므로 모든 실패를 연동 오류로 처리함
-            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
-        }
+    // 도착 입고: 출고 창고에서 받은 수량만큼 현재고와 예약을 함께 줄임. commandId가 SO 번호로 고정이라 재시도해도 한 번만 반영됨
+    public void shipReserved(SalesOrder order, List<StockLine> lines, String performedBy) {
+        sendReceiptCommand("/internal/stocks/ship-reserved",
+                buildRequest(order, SO_SHIPMENT, order.getFromWarehouseCode(), lines, performedBy));
     }
 
-    // 도착 지점 창고로 들어가므로 출고 창고가 아니라 toWarehouseCode를 넘김. commandId가 고정이라 재시도해도 한 번만 반영됨
-    public void increase(SalesOrder order, String performedBy) {
-        StockCommandRequest request = buildRequest(order, SO_RECEIPT, order.getToWarehouseCode(),
-                performedBy);
+    // 도착 입고: 받지 못한 수량만큼 남은 예약을 풂
+    public void releaseRemaining(SalesOrder order, List<StockLine> lines, String performedBy) {
+        sendReceiptCommand("/internal/stocks/release",
+                buildRequest(order, SO_RELEASE, order.getFromWarehouseCode(), lines, performedBy));
+    }
 
+    // 도착 입고: 받은 수량만큼 수신 창고 재고를 늘림
+    public void increase(SalesOrder order, String warehouseCode, List<StockLine> lines, String performedBy) {
+        sendReceiptCommand("/internal/stocks/increase",
+                buildRequest(order, SO_RECEIPT, warehouseCode, lines, performedBy));
+    }
+
+    private void sendReceiptCommand(String uri, StockCommandRequest request) {
         try {
             inventoryRestClient.post()
-                    .uri("/internal/stocks/increase")
+                    .uri(uri)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(request)
                     .retrieve()
                     .toBodilessEntity();
+        } catch (HttpClientErrorException e) {
+            InventoryError error = e.getResponseBodyAs(InventoryError.class);
+            String code = error == null ? null : error.code();
+            // 같은 commandId가 다른 수량으로 이미 반영됐거나 같은 재고 행을 다른 요청이 처리 중임
+            if ("IDEMPOTENCY_KEY_REUSED".equals(code) || "CONCURRENT_MODIFICATION".equals(code)) {
+                throw new BusinessException(SalesOrderErrorCode.STOCK_COMMAND_BUSY, e);
+            }
+            if ("INACTIVE_WAREHOUSE".equals(code)) {
+                throw new BusinessException(SalesOrderErrorCode.INACTIVE_WAREHOUSE, e);
+            }
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        } catch (ResourceAccessException e) {
+            // 타임아웃이면 Inventory가 반영했는지 알 수 없음. 같은 요청으로 다시 보내면 commandId로 한 번만 반영됨
+            throw new BusinessException(SalesOrderErrorCode.STOCK_RESULT_PENDING, e);
         } catch (RestClientException e) {
-            // 증가는 재고 부족이 없으므로 모든 실패를 연동 오류로 처리함
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
         }
     }
@@ -133,14 +144,25 @@ public class StockClient {
     // commandId를 SO 번호로 고정해야 재시도해도 재고가 한 번만 반영됨
     private StockCommandRequest buildRequest(SalesOrder order, String commandPrefix,
                                              String warehouseCode, String performedBy) {
+        return buildRequest(order, commandPrefix, warehouseCode,
+                order.getLines().stream().map(line -> new StockLine(line.getSku(), line.getQuantity())).toList(),
+                performedBy);
+    }
+
+    private StockCommandRequest buildRequest(SalesOrder order, String commandPrefix, String warehouseCode,
+                                             List<StockLine> lines, String performedBy) {
         return new StockCommandRequest(
                 commandPrefix + order.getSoNumber(),
                 "SALES_ORDER",
                 order.getSoNumber(),
                 performedBy,
-                order.getLines().stream()
-                        .map(line -> new Line(line.getSku(), warehouseCode, line.getQuantity()))
+                lines.stream()
+                        .map(line -> new Line(line.sku(), warehouseCode, line.quantity()))
                         .toList());
+    }
+
+    // 라인별로 재고에 반영할 수량
+    public record StockLine(String sku, int quantity) {
     }
 
     private record StockCommandRequest(String commandId, String sourceType, String sourceNo,
