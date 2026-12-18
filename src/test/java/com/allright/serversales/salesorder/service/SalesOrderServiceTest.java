@@ -836,6 +836,29 @@ class SalesOrderServiceTest {
     }
 
     @Test
+    @DisplayName("같은 SKU의 가용 재고를 앞줄부터 적용해 줄별 부족 수량을 돌려준다")
+    void getAvailability_duplicateSku_calculatesShortageInLineOrder() {
+        SalesOrder order = SalesOrder.request("SO-2026-0012", "WH-HQ-001", "WH-BR-001",
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE,
+                EMPLOYEE_NUMBER, "메모", "key-1", "hash");
+        order.addLine("OIL-FLT-001", "오일필터", 3200L, 3);
+        order.addLine("OIL-FLT-001", "오일필터", 3200L, 3);
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(stockClient.findAvailability(eq("WH-HQ-001"), anyList()))
+                .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 8, 3, 5)));
+
+        SalesOrderAvailabilityResponse response =
+                salesOrderService.getAvailability(HQ, "SO-2026-0012", null);
+
+        assertThat(response.lines()).extracting(SalesOrderAvailabilityResponse.Line::lineNo)
+                .containsExactly(1, 2);
+        assertThat(response.lines()).extracting(SalesOrderAvailabilityResponse.Line::availableQuantity)
+                .containsExactly(5, 5);
+        assertThat(response.lines()).extracting(SalesOrderAvailabilityResponse.Line::shortageQuantity)
+                .containsExactly(0, 1);
+    }
+
+    @Test
     @DisplayName("가용 재고가 충분하면 모자란 수량은 0이다")
     void getAvailability_enoughStock_shortageIsZero() {
         SalesOrder order = requestedOrder();

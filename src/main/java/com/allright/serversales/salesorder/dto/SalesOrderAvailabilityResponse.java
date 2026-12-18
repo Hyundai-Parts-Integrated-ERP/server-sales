@@ -37,7 +37,7 @@ public record SalesOrderAvailabilityResponse(
             @Schema(description = "가용 재고. 현재고에서 예약 재고를 뺀 값임", example = "240")
             int availableQuantity,
 
-            @Schema(description = "부족 수량. 요청 수량에서 가용 재고를 뺀 값이고 0보다 작으면 0임. 0이면 승인 가능한 재고임", example = "0")
+            @Schema(description = "같은 SKU의 가용 재고를 발주 줄 번호 순으로 적용한 뒤 해당 줄에서 충당하지 못한 요청 수량", example = "0")
             int shortageQuantity
     ) {}
 }
