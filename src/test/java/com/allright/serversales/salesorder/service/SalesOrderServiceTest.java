@@ -31,6 +31,7 @@ import com.allright.serversales.salesorder.event.SalesOrderReceivedWithDiscrepan
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -85,6 +86,16 @@ class SalesOrderServiceTest {
 
     @Mock
     private StockClient stockClient;
+
+    @Mock
+    private SalesOrderReceiptAttemptService receiptAttemptService;
+
+    @BeforeEach
+    void acceptReceiptAttempt() {
+        lenient().when(receiptAttemptService.begin(anyString(), anyString(), anyString(), any(LocalDate.class)))
+                .thenAnswer(invocation -> new SalesOrderReceiptAttemptService.Attempt(
+                        invocation.getArgument(2), invocation.getArgument(3)));
+    }
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
@@ -692,7 +703,7 @@ class SalesOrderServiceTest {
     @DisplayName("지점이 본인이 작성한 REQUESTED 발주를 취소하면 CANCELED로 바꾸고 사유를 저장한다")
     void cancel_branchOwnRequested_canceled() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         SalesOrderResponse response = salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
                 new SalesOrderCancelRequest("중복 작성"));
@@ -706,7 +717,7 @@ class SalesOrderServiceTest {
     @DisplayName("지점은 다른 사람이 작성한 발주를 취소할 수 없다")
     void cancel_branchOthersOrder_forbidden() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, "BR999", "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))
@@ -721,7 +732,7 @@ class SalesOrderServiceTest {
     void cancel_branchApproved_forbidden() {
         SalesOrder order = requestedOrder();
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))
@@ -736,7 +747,7 @@ class SalesOrderServiceTest {
     @DisplayName("다른 지점의 발주는 존재하지 않는 것으로 본다")
     void cancel_otherBranch_notFound() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.cancel(new Tenancy("BRANCH", "WH-BR-002"),
                 EMPLOYEE_NUMBER, "SO-2026-0012", new SalesOrderCancelRequest("사유")))
@@ -750,7 +761,7 @@ class SalesOrderServiceTest {
     @DisplayName("본사는 REQUESTED 발주를 사유와 함께 취소할 수 있다")
     void cancel_hqRequested_canceled() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
                 new SalesOrderCancelRequest("지점 요청"));
@@ -764,7 +775,7 @@ class SalesOrderServiceTest {
     @DisplayName("본사가 사유 없이 취소하면 VALIDATION_ERROR이고 상태는 그대로다")
     void cancel_hqWithoutReason_validationError() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
                 new SalesOrderCancelRequest(" ")))
@@ -779,7 +790,7 @@ class SalesOrderServiceTest {
     void cancel_hqApproved_releasesReservation() {
         SalesOrder order = requestedOrder();
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ002", "SO-2026-0012",
                 new SalesOrderCancelRequest("재고 오류"));
@@ -793,7 +804,7 @@ class SalesOrderServiceTest {
     void cancel_releaseFails_keepsApproved() {
         SalesOrder order = requestedOrder();
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
         doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
                 .when(stockClient).release(order, "HQ002");
 
@@ -810,7 +821,7 @@ class SalesOrderServiceTest {
     void cancel_hqRejected_invalidStatusTransition() {
         SalesOrder order = requestedOrder();
         order.reject(RejectReason.OUT_OF_STOCK, null);
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))
@@ -826,7 +837,7 @@ class SalesOrderServiceTest {
     void cancel_branchAlreadyCanceled_invalidStatusTransition() {
         SalesOrder order = requestedOrder();
         order.cancel("먼저 취소");
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))

@@ -6,6 +6,7 @@ import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import com.allright.serversales.salesorder.service.SalesOrderReceiptAttemptService;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,9 @@ class SalesOrderInternalControllerTest {
 
     @MockitoBean
     private StockClient stockClient;
+
+    @MockitoBean
+    private SalesOrderReceiptAttemptService receiptAttemptService;
 
     @Test
     @DisplayName("내부 KPI는 소속 헤더 없이 지점의 건수를 200으로 응답한다")

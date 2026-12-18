@@ -6,10 +6,12 @@ import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
 import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -26,6 +28,10 @@ public interface SalesOrderRepository
     Optional<SalesOrder> findByIdempotencyKey(String idempotencyKey);
 
     Optional<SalesOrder> findBySoNumber(String soNumber);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from SalesOrder o where o.soNumber = :soNumber")
+    Optional<SalesOrder> findBySoNumberForUpdate(@Param("soNumber") String soNumber);
 
     // 요청일이 같으면 나중에 만든 발주가 먼저 오도록 id로 한 번 더 정렬함
     List<SalesOrder> findTop7ByStatusOrderByRequestedAtDescIdDesc(SalesOrderStatus status);

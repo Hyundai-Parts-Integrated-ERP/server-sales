@@ -10,8 +10,10 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import com.allright.serversales.salesorder.service.SalesOrderReceiptAttemptService;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.springframework.http.MediaType;
 import org.junit.jupiter.api.Test;
@@ -58,6 +60,16 @@ class SalesOrderControllerTest {
 
     @MockitoBean
     private StockClient stockClient;
+
+    @MockitoBean
+    private SalesOrderReceiptAttemptService receiptAttemptService;
+
+    @BeforeEach
+    void acceptReceiptAttempt() {
+        when(receiptAttemptService.begin(any(), any(), any(), any()))
+                .thenAnswer(invocation -> new SalesOrderReceiptAttemptService.Attempt(
+                        invocation.getArgument(2), invocation.getArgument(3)));
+    }
 
     private SalesOrder orderTo(String toWarehouseCode) {
         SalesOrder order = SalesOrder.request("SO-2026-0012",
@@ -294,7 +306,7 @@ class SalesOrderControllerTest {
     @Test
     @DisplayName("지점이 본인 발주를 취소하면 200과 CANCELED, 취소 사유를 응답한다")
     void cancel_ok() throws Exception {
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
         mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
