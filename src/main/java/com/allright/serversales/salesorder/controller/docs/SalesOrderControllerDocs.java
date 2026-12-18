@@ -810,6 +810,7 @@ public interface SalesOrderControllerDocs {
             - 본문을 보내면 승인된 모든 라인의 `receivedQuantity`(0~승인 수량)를 한 번씩 보내야 함
             - 승인 수량과 다른 라인이 하나라도 있으면 `discrepancyReasonCode`(`MISSING`, `DAMAGED`, `OTHER`)가 필수이고, `OTHER`면 `memo`도 필수임. 차이가 없으면 사유와 메모는 저장하지 않음
             - 모든 라인을 0으로 받아도 사유가 있으면 처리되며 지점 재고는 늘지 않고 예약만 풀림
+            - 부분 입고와 전량 미수령도 예약을 해제한 뒤 기존 발주를 `RECEIVED`로 종료함. 미수령분이 필요하면 새 발주를 작성해야 함
             - `receivingWarehouseCode`는 자기 지점 창고만 가능하고 생략하면 발주의 도착 창고임
             - `receivedDate`는 승인일부터 오늘까지 가능하고 생략하면 최초 요청일(Asia/Seoul)임
             - Inventory 처리 순서: 출고 창고에서 받은 수량만큼 현재고·예약 차감, 받지 못한 수량만큼 예약 해제, 수신 창고에 받은 수량만큼 증가. 모두 성공하면 `RECEIVED`로 바꿈

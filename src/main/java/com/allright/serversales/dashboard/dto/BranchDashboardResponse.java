@@ -18,10 +18,10 @@ public record BranchDashboardResponse(
         @Schema(description = "입고 대기 건수. 도착 확인 전인 `APPROVED` 발주 수이며 기간과 무관한 현재 값임", example = "1")
         long awaitingReceiptCount,
 
-        @Schema(description = "기간 내 입고 건수. 기간 안에 도착 확인한 `RECEIVED` 발주 수", example = "7")
+        @Schema(description = "기간 내 입고 건수. 한 개 이상 실제 수령한 발주 수이며 전량 미수령은 제외", example = "7")
         long receivedOrderCount,
 
-        @Schema(description = "기간 내 공급가액 합계(원). 입고한 발주의 품목 단가 스냅샷 × 수량의 합", example = "1240000")
+        @Schema(description = "기간 내 공급가액 합계(원). 발주 줄별 단가 스냅샷 × 실제 수령량의 합. 이전 발주의 미기록 수령량은 발주 수량으로 계산", example = "1240000")
         long receivedSupplyAmount,
 
         @Schema(description = "응답을 만든 시각. Asia/Seoul 오프셋을 포함함", example = "2026-12-16T10:30:00+09:00")
