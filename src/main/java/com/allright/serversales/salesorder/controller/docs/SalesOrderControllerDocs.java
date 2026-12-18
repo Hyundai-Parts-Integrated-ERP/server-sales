@@ -311,7 +311,9 @@ public interface SalesOrderControllerDocs {
             - `warehouseCode`를 생략하면 SO에 저장된 출고 창고(요청 지점의 담당 창고) 기준임
             - `warehouseCode`를 보내면 그 창고 기준으로 조회함
             - 재고는 Inventory에서 가져오고, 가용 재고(`availableQuantity`)는 현재고에서 예약 재고를 뺀 값임
-            - 부족 수량(`shortageQuantity`)은 요청 수량에서 가용 재고를 뺀 값이고 0보다 작으면 0임
+            - 같은 SKU의 가용 재고는 발주 줄 번호 순으로 적용하며, 각 줄에서 충당하지 못한 요청 수량을 `shortageQuantity`로 반환함
+            - 가용 재고가 음수이면 충당 가능한 수량은 0개로 계산함
+            - 같은 SKU의 여러 줄을 화면에서 합칠 때는 `requestedQuantity`와 `shortageQuantity`를 각각 합산하고 `availableQuantity`는 한 번만 표시함
             - 조회 시점(`asOf`)의 값일 뿐이라 승인할 때 가용 재고를 다시 검증함
             - SO 상태는 검사하지 않음
             """)
