@@ -49,6 +49,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class SalesOrderService {
 
+    private static final int MAX_AVAILABILITY_SKUS = 50;
+
     private final SalesOrderRepository salesOrderRepository;
     private final ItemClient itemClient;
     private final WarehouseClient warehouseClient;
@@ -87,14 +89,20 @@ public class SalesOrderService {
                             "도착 희망일은 오늘부터 60일 후까지 가능합니다.")));
         }
 
+        List<SalesOrderCreateRequest.Line> lines = request.lines();
+        List<String> skus = lines.stream().map(SalesOrderCreateRequest.Line::sku).distinct().toList();
+        if (skus.size() > MAX_AVAILABILITY_SKUS) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("lines",
+                            "서로 다른 SKU는 최대 50개까지 발주할 수 있습니다.")));
+        }
+
         // 지점의 담당 창고 조회
         String supplyWarehouseCode = warehouseClient.findSupplyWarehouseCode(tenancy.code())
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SUPPLY_WAREHOUSE_NOT_FOUND));
 
-        List<SalesOrderCreateRequest.Line> lines = request.lines();
         // 라인마다 호출하지 않고 한 번에 조회함
-        Map<String, ItemInfo> found = itemClient.lookup(
-                lines.stream().map(SalesOrderCreateRequest.Line::sku).toList());
+        Map<String, ItemInfo> found = itemClient.lookup(skus);
         List<ItemInfo> items = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
             ItemInfo item = found.get(lines.get(i).sku());
@@ -371,13 +379,18 @@ public class SalesOrderService {
                 : warehouseCode;
 
         List<String> skus = order.getLines().stream()
-                .map(line -> line.getSku())
+                .map(SalesOrderLine::getSku)
+                .distinct()
                 .toList();
 
-        // 라인 순서를 유지하려고 응답은 SKU로 찾고, 라인 기준으로 응답을 만듦
-        Map<String, StockAvailability> stockBySku = stockClient.findAvailability(targetWarehouse, skus)
-                .stream()
-                .collect(Collectors.toMap(StockAvailability::sku, Function.identity()));
+        // 제한 도입 전에 저장한 발주도 조회할 수 있도록 Inventory 요청을 나눔
+        Map<String, StockAvailability> stockBySku = new HashMap<>();
+        for (int start = 0; start < skus.size(); start += MAX_AVAILABILITY_SKUS) {
+            int end = Math.min(start + MAX_AVAILABILITY_SKUS, skus.size());
+            for (StockAvailability stock : stockClient.findAvailability(targetWarehouse, skus.subList(start, end))) {
+                stockBySku.put(stock.sku(), stock);
+            }
+        }
 
         Map<String, Integer> remainingBySku = new HashMap<>();
         List<SalesOrderAvailabilityResponse.Line> lines = new ArrayList<>();
