@@ -379,22 +379,25 @@ public class SalesOrderService {
                 .stream()
                 .collect(Collectors.toMap(StockAvailability::sku, Function.identity()));
 
-        List<SalesOrderAvailabilityResponse.Line> lines = order.getLines().stream()
-                .map(line -> {
-                    StockAvailability stock = stockBySku.get(line.getSku());
-                    // 재고를 모르는 라인을 0으로 보여주면 본사가 재고 없음으로 오해함
-                    if (stock == null) {
-                        throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
-                    }
+        Map<String, Integer> remainingBySku = new HashMap<>();
+        List<SalesOrderAvailabilityResponse.Line> lines = new ArrayList<>();
+        for (SalesOrderLine line : order.getLines()) {
+            String sku = line.getSku();
+            StockAvailability stock = stockBySku.get(sku);
+            // 재고를 모르는 라인을 0으로 보여주면 본사가 재고 없음으로 오해함
+            if (stock == null) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
 
-                    // 재고가 남아도 음수로 내려가지 않게 0에서 멈춤
-                    int shortage = Math.max(line.getQuantity() - stock.availableQuantity(), 0);
-                    return new SalesOrderAvailabilityResponse.Line(
-                            line.getLineNo(), line.getSku(), line.getQuantity(),
-                            stock.currentQuantity(), stock.reservedQuantity(),
-                            stock.availableQuantity(), shortage);
-                })
-                .toList();
+            int remaining = remainingBySku.getOrDefault(sku, Math.max(stock.availableQuantity(), 0));
+            int covered = Math.min(line.getQuantity(), remaining);
+            int shortage = line.getQuantity() - covered;
+            remainingBySku.put(sku, remaining - covered);
+
+            lines.add(new SalesOrderAvailabilityResponse.Line(
+                    line.getLineNo(), sku, line.getQuantity(), stock.currentQuantity(),
+                    stock.reservedQuantity(), stock.availableQuantity(), shortage));
+        }
 
         // 조회 시점 값임을 화면에 알리려고 서버 시계로 조회 시각을 남김
         return new SalesOrderAvailabilityResponse(targetWarehouse, OffsetDateTime.now(clock), lines);
