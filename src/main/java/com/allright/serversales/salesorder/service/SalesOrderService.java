@@ -32,15 +32,20 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -55,6 +60,7 @@ public class SalesOrderService {
     private final ItemClient itemClient;
     private final WarehouseClient warehouseClient;
     private final StockClient stockClient;
+    private final SalesOrderReceiptAttemptService receiptAttemptService;
     private final Clock clock;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -198,7 +204,7 @@ public class SalesOrderService {
     @Transactional
     public SalesOrderResponse cancel(Tenancy tenancy, String employeeNumber, String soNumber,
                                      SalesOrderCancelRequest request) {
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+        SalesOrder order = salesOrderRepository.findBySoNumberForUpdate(soNumber)
                 // 지점은 자기 지점 발주만 볼 수 있으므로 범위 밖은 404 반환
                 .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
@@ -228,6 +234,9 @@ public class SalesOrderService {
 
         // APPROVED만 예약한 재고가 있어 해제함. 해제가 실패하면 예외가 나가므로 상태는 APPROVED로 남음
         if (order.getStatus() == SalesOrderStatus.APPROVED) {
+            if (receiptAttemptService.exists(soNumber)) {
+                throw new BusinessException(SalesOrderErrorCode.STOCK_COMMAND_BUSY);
+            }
             stockClient.release(order, employeeNumber);
         }
         order.cancel(request.reason());
@@ -286,7 +295,8 @@ public class SalesOrderService {
                     new ErrorResponse.FieldViolation("receivingWarehouseCode", "자기 지점 창고만 지정할 수 있습니다.")));
         }
 
-        LocalDate receivedDate = request == null || request.receivedDate() == null ? today : request.receivedDate();
+        LocalDate requestedDate = request == null ? null : request.receivedDate();
+        LocalDate receivedDate = requestedDate == null ? today : requestedDate;
         // 승인 전에 도착할 수 없고 미래 날짜는 기간 집계를 어긋나게 함. 승인일이 없는 예전 발주는 상한만 검사
         if (receivedDate.isAfter(today)
                 || (order.getApprovedAt() != null && receivedDate.isBefore(order.getApprovedAt()))) {
@@ -307,19 +317,22 @@ public class SalesOrderService {
             }
         }
 
-        // Inventory가 모두 성공해야 발주를 닫음. 중간에 실패하면 APPROVED로 남고, 같은 본문으로 재시도하면 commandId로 한 번만 반영됨
+        String requestHash = receiptRequestHash(received, receivingWarehouse, requestedDate,
+                discrepancy ? reason : null, discrepancy ? memo : null);
+        var attempt = receiptAttemptService.begin(soNumber, requestHash, employeeNumber, receivedDate);
+
+        // 이미 반영한 Inventory 명령과 일치하도록 최초 담당자의 사번을 사용함
         if (!shipped.isEmpty()) {
-            stockClient.shipReserved(order, shipped, employeeNumber);
+            stockClient.shipReserved(order, shipped, attempt.performedBy());
         }
         if (!remaining.isEmpty()) {
-            stockClient.releaseRemaining(order, remaining, employeeNumber);
+            stockClient.releaseRemaining(order, remaining, attempt.performedBy());
         }
         if (!shipped.isEmpty()) {
-            stockClient.increase(order, receivingWarehouse, shipped, employeeNumber);
+            stockClient.increase(order, receivingWarehouse, shipped, attempt.performedBy());
         }
 
-        // 차이가 없으면 사유와 메모는 의미가 없어 저장하지 않음
-        order.receive(employeeNumber, receivingWarehouse, receivedDate, received,
+        order.receive(employeeNumber, receivingWarehouse, attempt.receivedDate(), received,
                 discrepancy ? reason : null, discrepancy ? memo : null);
 
         if (discrepancy) {
@@ -328,6 +341,19 @@ public class SalesOrderService {
         }
 
         return toResponse(order);
+    }
+
+    private String receiptRequestHash(Map<Integer, Integer> quantities, String warehouse,
+                                      LocalDate requestedDate, DiscrepancyReason reason, String memo) {
+        // 라인 순서와 무관하게 비교하고, 메모가 없는 경우와 문자열 "null"을 구별함
+        String payload = new TreeMap<>(quantities) + "|" + requestedDate + "|" + reason
+                + "|" + warehouse.length() + ":" + warehouse + "|" + (memo == null ? "" : memo);
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(payload.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // 승인된 모든 라인을 한 번씩 받아야 함. 일부만 보내면 받지 않은 라인의 예약이 처리되지 않음

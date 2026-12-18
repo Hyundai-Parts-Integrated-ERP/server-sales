@@ -751,7 +751,10 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "409",
-                    description = "- `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 또는 `APPROVED` 상태가 아닌 경우",
+                    description = """
+                            - `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 또는 `APPROVED` 상태가 아닌 경우
+                            - `STOCK_COMMAND_BUSY`: 도착 입고가 시작된 SO를 취소하려는 경우
+                            """,
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -800,12 +803,15 @@ public interface SalesOrderControllerDocs {
             지점이 승인된 발주 요청(SO)의 도착을 확인하고 라인별 도착 수량만큼 재고를 옮김
             - 요청한 지점(`BRANCH`)만 가능하고 본사(`HQ`)는 403 `FORBIDDEN`임
             - `APPROVED` SO만 가능함. 이미 `RECEIVED`이면 409 `ALREADY_RECEIVED`, 그 외 상태는 409 `INVALID_STATUS_TRANSITION`. 다른 지점의 SO는 없는 것으로 보고 404를 응답함
+            - 첫 재고 명령 전 입고 내용을 저장하며, 이후에는 본사에서 발주를 취소할 수 없음
+            - 재고 반영에 실패한 경우 같은 지점 내 다른 담당자도 동일한 입고 내용으로 재시도 가능함
+            - 재시도 시 재고 명령은 최초 담당자로 재전송하고, 발주의 입고 확인자는 처리를 완료한 담당자로 기록함
             - 본문을 생략하면 승인 수량 전량을 오늘 도착 창고로 받은 것으로 처리함
             - 본문을 보내면 승인된 모든 라인의 `receivedQuantity`(0~승인 수량)를 한 번씩 보내야 함
             - 승인 수량과 다른 라인이 하나라도 있으면 `discrepancyReasonCode`(`MISSING`, `DAMAGED`, `OTHER`)가 필수이고, `OTHER`면 `memo`도 필수임. 차이가 없으면 사유와 메모는 저장하지 않음
             - 모든 라인을 0으로 받아도 사유가 있으면 처리되며 지점 재고는 늘지 않고 예약만 풀림
             - `receivingWarehouseCode`는 자기 지점 창고만 가능하고 생략하면 발주의 도착 창고임
-            - `receivedDate`는 승인일부터 오늘까지 가능하고 생략하면 오늘(Asia/Seoul)임
+            - `receivedDate`는 승인일부터 오늘까지 가능하고 생략하면 최초 요청일(Asia/Seoul)임
             - Inventory 처리 순서: 출고 창고에서 받은 수량만큼 현재고·예약 차감, 받지 못한 수량만큼 예약 해제, 수신 창고에 받은 수량만큼 증가. 모두 성공하면 `RECEIVED`로 바꿈
             - Inventory 요청은 SO 번호로 고정한 명령 ID를 쓰므로 실패 후 같은 본문으로 다시 보내도 재고가 한 번만 반영됨
             - 어느 요청이든 실패하면 상태는 `APPROVED`로 유지됨
@@ -899,7 +905,7 @@ public interface SalesOrderControllerDocs {
                             - `ALREADY_RECEIVED`: 같은 지점의 다른 사용자가 먼저 도착을 확인한 경우
                             - `INVALID_STATUS_TRANSITION`: SO가 `APPROVED`, `RECEIVED`가 아닌 경우
                             - `CONCURRENT_MODIFICATION`: 같은 SO를 다른 요청이 먼저 처리해 저장이 충돌한 경우. SO를 다시 조회한 뒤 재시도해야 함
-                            - `STOCK_COMMAND_BUSY`: 같은 SO의 재고 반영이 처리 중이거나 다른 수량으로 이미 들어가 있는 경우. 잠시 뒤 앞선 요청과 같은 본문으로 다시 보내야 함
+                            - `STOCK_COMMAND_BUSY`: 같은 SO의 재고 반영이 처리 중이거나 저장한 입고 내용과 다른 경우. 최초 요청과 동일한 내용으로 재시도해야 함
                             """,
                     content = @Content(
                             mediaType = JSON,
