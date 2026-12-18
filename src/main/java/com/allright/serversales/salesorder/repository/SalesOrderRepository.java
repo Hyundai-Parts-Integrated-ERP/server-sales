@@ -58,15 +58,17 @@ public interface SalesOrderRepository
     SalesOrderKpiCount countKpi(@Param("toWarehouseCode") String toWarehouseCode,
                                 @Param("today") LocalDate today);
 
-    // 입고 건수가 없어도 합계가 null이 되지 않도록 coalesce로 0을 줌. 기간 양 끝 날짜를 포함함
+    // 수령량 기록 이전에 입고 완료된 라인은 기존 발주 수량으로 집계함
     @Query("""
                 select new com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary(
-                    count(o),
-                    coalesce(sum(o.totalAmount), 0L))
+                    count(distinct o.id),
+                    coalesce(sum(l.unitPriceSnapshot * coalesce(l.receivedQuantity, l.quantity)), 0L))
                 from SalesOrder o
+                join o.lines l
                 where o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.RECEIVED
                   and o.toWarehouseCode = :toWarehouseCode
                   and o.receivedAt between :from and :to
+                  and coalesce(l.receivedQuantity, l.quantity) > 0
             """)
     SalesOrderReceivedSummary sumReceived(@Param("toWarehouseCode") String toWarehouseCode,
                                           @Param("from") LocalDate from,
