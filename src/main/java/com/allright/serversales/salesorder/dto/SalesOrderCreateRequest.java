@@ -26,9 +26,9 @@ public record SalesOrderCreateRequest(
                 example = "URGENT", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         SalesOrderPriority priority,
 
-        @Schema(description = "요청 라인. 1개 이상 필요하고 입력 순서대로 `lineNo`가 붙음",
+        @Schema(description = "요청 라인. 서로 다른 SKU는 최대 50개이며 입력 순서대로 `lineNo`가 붙음",
                 requiredMode = Schema.RequiredMode.REQUIRED)
-        @NotEmpty @Valid List<Line> lines
+        @NotEmpty List<@NotNull @Valid Line> lines
         ) {
 
     public String sha256() {
@@ -47,8 +47,8 @@ public record SalesOrderCreateRequest(
                     example = "OIL-FLT-001", requiredMode = Schema.RequiredMode.REQUIRED)
             @NotBlank @Pattern(regexp = "^[A-Z0-9-]+$") String sku,
 
-            @Schema(description = "요청 수량. 1 이상", example = "50", minimum = "1",
+            @Schema(description = "요청 수량. 1 이상 1,000,000 이하", example = "50", minimum = "1", maximum = "1000000",
                     requiredMode = Schema.RequiredMode.REQUIRED)
-            @Positive int quantity
+            @Positive @Max(1_000_000) int quantity
     ) {}
 }

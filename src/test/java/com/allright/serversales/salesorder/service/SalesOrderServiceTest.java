@@ -53,6 +53,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -349,6 +351,43 @@ class SalesOrderServiceTest {
                 request("OIL-FLT-001", 1));
 
         assertThat(response.desiredDate()).isEqualTo(DESIRED_DATE);
+    }
+
+    @Test
+    @DisplayName("고유 SKU가 51개면 발주를 저장하기 전에 거절한다")
+    void create_fiftyOneDistinctSkus_rejected() {
+        List<SalesOrderCreateRequest.Line> lines = IntStream.rangeClosed(1, 51)
+                .mapToObj(i -> new SalesOrderCreateRequest.Line("SKU-" + i, 1)).toList();
+
+        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER, "key-51",
+                new SalesOrderCreateRequest(null, DESIRED_DATE, null, lines)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_ERROR);
+                    assertThat(e.getErrors()).extracting(ErrorResponse.FieldViolation::field)
+                            .containsExactly("lines");
+                });
+        verifyNoInteractions(warehouseClient, itemClient);
+        verify(salesOrderRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("발주가 51줄이어도 고유 SKU가 50개면 저장한다")
+    void create_fiftyDistinctSkusWithDuplicateLine_allowed() {
+        List<SalesOrderCreateRequest.Line> lines = IntStream.range(0, 51)
+                .mapToObj(i -> new SalesOrderCreateRequest.Line("SKU-" + i % 50, 1)).toList();
+        when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
+        when(itemClient.lookup(anyList())).thenAnswer(invocation -> {
+            List<String> skus = invocation.getArgument(0);
+            return skus.stream().collect(Collectors.toMap(
+                    sku -> sku, sku -> new ItemInfo(sku, sku, "EA", 100L, true)));
+        });
+        when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
+        when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER, "key-50",
+                new SalesOrderCreateRequest(null, DESIRED_DATE, null, lines));
+
+        assertThat(response.lines()).hasSize(51);
     }
 
     @Test
@@ -844,7 +883,7 @@ class SalesOrderServiceTest {
         order.addLine("OIL-FLT-001", "오일필터", 3200L, 3);
         order.addLine("OIL-FLT-001", "오일필터", 3200L, 3);
         when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
-        when(stockClient.findAvailability(eq("WH-HQ-001"), anyList()))
+        when(stockClient.findAvailability("WH-HQ-001", List.of("OIL-FLT-001")))
                 .thenReturn(List.of(new StockAvailability("OIL-FLT-001", 8, 3, 5)));
 
         SalesOrderAvailabilityResponse response =
@@ -856,6 +895,28 @@ class SalesOrderServiceTest {
                 .containsExactly(5, 5);
         assertThat(response.lines()).extracting(SalesOrderAvailabilityResponse.Line::shortageQuantity)
                 .containsExactly(0, 1);
+    }
+
+    @Test
+    @DisplayName("기존 발주의 고유 SKU가 50개를 넘으면 재고 조회를 나눈다")
+    void getAvailability_legacyOrderWithOverFiftySkus_fetchesInBatches() {
+        SalesOrder order = requestedOrder();
+        IntStream.rangeClosed(1, 50).forEach(i -> order.addLine("SKU-" + i, "부품", 100L, 1));
+        List<String> skus = order.getLines().stream().map(line -> line.getSku()).toList();
+        List<String> firstBatch = skus.subList(0, 50);
+        String lastSku = skus.getLast();
+        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(stockClient.findAvailability("WH-HQ-001", firstBatch))
+                .thenReturn(firstBatch.stream().map(sku -> new StockAvailability(sku, 5, 0, 5)).toList());
+        when(stockClient.findAvailability("WH-HQ-001", List.of(lastSku)))
+                .thenReturn(List.of(new StockAvailability(lastSku, 0, 0, 0)));
+
+        SalesOrderAvailabilityResponse response =
+                salesOrderService.getAvailability(HQ, "SO-2026-0012", null);
+
+        assertThat(response.lines()).extracting(SalesOrderAvailabilityResponse.Line::sku)
+                .containsExactlyElementsOf(skus);
+        assertThat(response.lines().getLast().shortageQuantity()).isEqualTo(1);
     }
 
     @Test

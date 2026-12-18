@@ -44,6 +44,7 @@ public interface SalesOrderControllerDocs {
             - 긴급도(`priority`)는 `NORMAL`, `URGENT` 중 하나이고 생략하면 `NORMAL`로 저장됨
             - 요청자(`requestedBy`)는 본문이 아니라 `X-Employee-Number` 헤더 값으로 저장됨
             - 라인의 품목명과 단가는 작성 시점에 Item 서비스에서 조회한 값으로 저장되고, 총액은 단가 × 수량의 합임
+            - 서로 다른 SKU는 최대 50개이고, 각 라인의 수량은 1 이상 1,000,000 이하임
             - 비활성 부품은 발주할 수 없음
             - 같은 `Idempotency-Key`와 같은 본문으로 다시 요청하면 새로 만들지 않고 이전 결과를 같은 형식으로 돌려줌
             - 같은 `Idempotency-Key`에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
@@ -59,7 +60,7 @@ public interface SalesOrderControllerDocs {
             @ApiResponse(
                     responseCode = "400",
                     description = """
-                            - `VALIDATION_ERROR`: 본문 검증에 실패한 경우 (라인이 비었거나, SKU 형식이 다르거나, 수량이 1 미만이거나, 도착 희망일이 없는 경우)
+                            - `VALIDATION_ERROR`: 본문 검증에 실패한 경우 (라인이 비었거나, SKU 형식이 다르거나, 고유 SKU가 50개를 넘거나, 줄 수량이 허용 범위를 벗어나거나, 도착 희망일이 없는 경우)
                             - `VALIDATION_ERROR`: 도착 희망일이 오늘 이전이거나 60일 후보다 늦은 경우
                             - `VALIDATION_ERROR`: `Idempotency-Key` 또는 `X-Employee-Number`가 없거나 빈 값인 경우. `Idempotency-Key`는 100자, `X-Employee-Number`는 30자를 넘어도 해당함
                             """,
