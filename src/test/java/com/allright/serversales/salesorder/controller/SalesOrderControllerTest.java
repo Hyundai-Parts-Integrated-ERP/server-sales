@@ -131,7 +131,7 @@ class SalesOrderControllerTest {
         when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         String body = """
-            {"desiredDate":"%s","priority":"URGENT","lines":[{"sku":"OIL-FLT-001","quantity":2}]}
+            {"desiredDate":"%s","priority":"URGENT","lines":[{"sku":"OIL-FLT-001","quantity":1000000}]}
             """.formatted(LocalDate.now().plusDays(7));
 
         mockMvc.perform(post(CREATE_URL)
@@ -142,8 +142,28 @@ class SalesOrderControllerTest {
                         .header("Idempotency-Key", "key-1")
                         .content(body))
                 .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.lines[0].quantity").value(1_000_000))
                 .andExpect(jsonPath("$.priority").value("URGENT"))
                 .andExpect(jsonPath("$.requestedBy").value("BR003"));
+    }
+
+    @Test
+    @DisplayName("줄 수량이 1,000,000개를 넘으면 400 VALIDATION_ERROR로 응답한다")
+    void create_quantityOverLimit_badRequest() throws Exception {
+        String body = """
+            {"desiredDate":"%s","lines":[{"sku":"OIL-FLT-001","quantity":1000001}]}
+            """.formatted(LocalDate.now().plusDays(7));
+
+        mockMvc.perform(post(CREATE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .header("Idempotency-Key", "key-quantity")
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.errors[0].field").value("lines[0].quantity"));
     }
 
     @Test
