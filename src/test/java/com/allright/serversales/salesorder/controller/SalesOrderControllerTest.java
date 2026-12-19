@@ -10,6 +10,7 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import com.allright.serversales.salesorder.service.SalesOrderApprovalTransactions;
 import com.allright.serversales.salesorder.service.SalesOrderReceiptAttemptService;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import java.util.Map;
@@ -65,6 +66,9 @@ class SalesOrderControllerTest {
 
     @MockitoBean
     private SalesOrderReceiptAttemptService receiptAttemptService;
+
+    @MockitoBean
+    private SalesOrderApprovalTransactions approvalTransactions;
 
     @BeforeEach
     void acceptReceiptAttempt() {
@@ -262,8 +266,14 @@ class SalesOrderControllerTest {
     @Test
     @DisplayName("본사가 승인하면 200과 APPROVED를 응답한다")
     void approve_ok() throws Exception {
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
-                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+        SalesOrder order = orderTo("WH-BR-001");
+        when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
+                .thenReturn(new SalesOrderApprovalTransactions.Attempt(order, "HQ002", true));
+        when(approvalTransactions.complete(eq("SO-2026-0012"), eq("HQ002"), any(), any()))
+                .thenAnswer(invocation -> {
+                    order.approve("HQ002", invocation.getArgument(2));
+                    return order;
+                });
 
         mockMvc.perform(post(URL + "/approve", "SO-2026-0012")
                         .header("X-Tenancy-Type", "HQ")
@@ -277,7 +287,7 @@ class SalesOrderControllerTest {
     @Test
     @DisplayName("본사가 거절하면 200과 REJECTED, 거절 사유를 응답한다")
     void reject_ok() throws Exception {
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
