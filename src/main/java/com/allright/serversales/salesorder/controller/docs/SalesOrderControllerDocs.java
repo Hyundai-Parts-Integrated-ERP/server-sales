@@ -46,8 +46,9 @@ public interface SalesOrderControllerDocs {
             - 라인의 품목명과 단가는 작성 시점에 Item 서비스에서 조회한 값으로 저장되고, 총액은 단가 × 수량의 합임
             - 서로 다른 SKU는 최대 50개이고, 각 라인의 수량은 1 이상 1,000,000 이하임
             - 비활성 부품은 발주할 수 없음
-            - 같은 `Idempotency-Key`와 같은 본문으로 다시 요청하면 새로 만들지 않고 이전 결과를 같은 형식으로 돌려줌
-            - 같은 `Idempotency-Key`에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
+            - `Idempotency-Key`는 지점별로 적용되며, 같은 지점에서 같은 키와 본문으로 다시 요청하면 기존 발주를 반환함
+            - 요청 메모, 도착 희망일, 긴급도와 입력 순서대로 나열한 각 줄의 SKU·수량을 비교함
+            - 같은 지점에서 같은 키에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
             """)
     @ApiResponses({
             @ApiResponse(
@@ -150,8 +151,7 @@ public interface SalesOrderControllerDocs {
             @ApiResponse(
                     responseCode = "409",
                     description = """
-                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 다른 본문이 들어온 경우
-                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 만들어진 발주가 다른 지점의 것인 경우. 이전 결과는 돌려주지 않음
+                            - `IDEMPOTENCY_KEY_REUSED`: 같은 지점에서 같은 `Idempotency-Key`로 다른 본문이 들어온 경우
                             """,
                     content = @Content(
                             mediaType = JSON,
@@ -191,7 +191,7 @@ public interface SalesOrderControllerDocs {
             @NotBlank @Size(max = 30)
             String employeeNumber,
 
-            @Parameter(description = "중복 요청 방지용 키. 필수이고 100자 이하임. 같은 키와 같은 본문이면 이전 결과를 돌려줌",
+            @Parameter(description = "지점별 중복 요청 방지용 키. 필수이고 100자 이하임. 같은 지점에서 같은 키와 본문이면 기존 발주를 반환함",
                     example = "7c1d2c1e-5b8a-4f0e-9a3d-2f6b1c9e4d10")
             @NotBlank @Size(max = 100)
             String idempotencyKey,

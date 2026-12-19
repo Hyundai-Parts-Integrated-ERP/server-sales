@@ -9,6 +9,7 @@ import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
@@ -25,7 +26,8 @@ public interface SalesOrderRepository
     @Query(value = "SELECT nextval('sales_order_no_seq')", nativeQuery = true)
     long nextNumberSequence();
 
-    Optional<SalesOrder> findByIdempotencyKey(String idempotencyKey);
+    @EntityGraph(attributePaths = "lines")
+    Optional<SalesOrder> findByToWarehouseCodeAndIdempotencyKey(String toWarehouseCode, String idempotencyKey);
 
     Optional<SalesOrder> findBySoNumber(String soNumber);
 

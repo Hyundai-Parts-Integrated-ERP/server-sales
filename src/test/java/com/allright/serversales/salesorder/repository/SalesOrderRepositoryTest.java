@@ -48,6 +48,21 @@ class SalesOrderRepositoryTest {
     }
 
     @Test
+    @DisplayName("서로 다른 지점은 같은 발주 요청 키를 사용할 수 있다")
+    void save_sameIdempotencyKeyInDifferentBranches_allowed() {
+        String key = "test-shared-branch-key";
+        SalesOrder first = SalesOrder.request("SO-TEST-KEY-A", "WH-HQ-001", BRANCH_A,
+                TODAY, SalesOrderPriority.NORMAL, TODAY, "BR001", null, key, "hash");
+        SalesOrder second = SalesOrder.request("SO-TEST-KEY-B", "WH-HQ-001", BRANCH_B,
+                TODAY, SalesOrderPriority.NORMAL, TODAY, "BR002", null, key, "hash");
+
+        salesOrderRepository.saveAndFlush(first);
+        salesOrderRepository.saveAndFlush(second);
+
+        assertThat(first.getId()).isNotEqualTo(second.getId());
+    }
+
+    @Test
     @DisplayName("KPI 집계는 지점 범위와 상태, 도착 희망일 조건을 지키고 종료 상태 건수를 센다")
     void countKpi_scopeStatusAndDesiredDate() {
         // 본사 집계는 기존 데이터를 포함하므로 늘어난 만큼만 비교함
