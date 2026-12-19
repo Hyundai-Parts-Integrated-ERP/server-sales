@@ -18,7 +18,6 @@ import com.allright.serversales.salesorder.domain.SalesOrderLine;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.*;
-import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
 import com.allright.serversales.salesorder.event.SalesOrderReceivedWithDiscrepancyEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
@@ -30,6 +29,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -60,6 +60,7 @@ public class SalesOrderService {
     private final ItemClient itemClient;
     private final WarehouseClient warehouseClient;
     private final StockClient stockClient;
+    private final SalesOrderApprovalTransactions approvalTransactions;
     private final SalesOrderReceiptAttemptService receiptAttemptService;
     private final Clock clock;
     private final ApplicationEventPublisher eventPublisher;
@@ -148,29 +149,26 @@ public class SalesOrderService {
         return toResponse(salesOrderRepository.save(order));
     }
 
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SalesOrderResponse approve(Tenancy tenancy, String employeeNumber, String soNumber) {
-        // 승인은 본사 업무
         if (!tenancy.isHq()) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
-                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
-
-        // 예약보다 먼저 검사해야 처리가 끝난 발주의 재고가 다시 잡히지 않음
-        if (!order.isRequested()) {
-            throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
+        var attempt = approvalTransactions.begin(soNumber, employeeNumber);
+        if (!stockClient.isReservationCommitted(soNumber)) {
+            try {
+                stockClient.reserve(attempt.order(), attempt.performedBy());
+            } catch (BusinessException e) {
+                if (attempt.first() && e.getErrorCode() == SalesOrderErrorCode.INSUFFICIENT_STOCK) {
+                    approvalTransactions.discardFirstAttempt(soNumber);
+                }
+                throw e;
+            }
         }
 
-        // 예약이 실패하면 예외가 나가므로 상태는 REQUESTED로 남음
-        stockClient.reserve(order, employeeNumber);
-        order.approve(employeeNumber, LocalDate.now(clock));
-
-        eventPublisher.publishEvent(new SalesOrderApprovedEvent(order.getSoNumber(), order.getToWarehouseCode(),
-                employeeNumber, currentTraceId()));
-
-        return toResponse(order);
+        return toResponse(approvalTransactions.complete(
+                soNumber, employeeNumber, LocalDate.now(clock), currentTraceId()));
     }
 
     @Transactional
@@ -180,7 +178,7 @@ public class SalesOrderService {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+        SalesOrder order = salesOrderRepository.findBySoNumberForUpdate(soNumber)
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
 
         // 이미 처리된 발주를 덮어쓰면 승인으로 예약된 재고가 풀리지 않은 채 REJECTED가 되므로 먼저 막음
@@ -193,6 +191,10 @@ public class SalesOrderService {
             throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
                     List.of(new ErrorResponse.FieldViolation("memo",
                             "사유가 OTHER이면 메모가 필요합니다.")));
+        }
+
+        if (approvalTransactions.isPending(soNumber)) {
+            throw new BusinessException(SalesOrderErrorCode.STOCK_COMMAND_BUSY);
         }
 
         // 승인과 달리 예약한 재고가 없어서 Inventory를 호출하지 않음
@@ -229,6 +231,10 @@ public class SalesOrderService {
             throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
                     List.of(new ErrorResponse.FieldViolation("reason",
                             "본사가 취소할 때는 사유가 필요합니다.")));
+        }
+
+        if (order.isRequested() && approvalTransactions.isPending(soNumber)) {
+            throw new BusinessException(SalesOrderErrorCode.STOCK_COMMAND_BUSY);
         }
 
         // APPROVED만 예약한 재고가 있어 해제함. 해제가 실패하면 예외가 나가므로 상태는 APPROVED로 남음

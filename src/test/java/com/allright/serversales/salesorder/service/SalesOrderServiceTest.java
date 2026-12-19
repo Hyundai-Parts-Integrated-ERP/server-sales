@@ -26,7 +26,6 @@ import com.allright.serversales.salesorder.dto.SalesOrderResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCondition;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
 import com.allright.serversales.salesorder.dto.SalesOrderSort;
-import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
 import com.allright.serversales.salesorder.event.SalesOrderReceivedWithDiscrepancyEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
@@ -89,6 +88,9 @@ class SalesOrderServiceTest {
 
     @Mock
     private SalesOrderReceiptAttemptService receiptAttemptService;
+
+    @Mock
+    private SalesOrderApprovalTransactions approvalTransactions;
 
     @BeforeEach
     void acceptReceiptAttempt() {
@@ -573,26 +575,17 @@ class SalesOrderServiceTest {
     }
 
     @Test
-    @DisplayName("승인하면 도착 지점 출고 알림용 승인 이벤트를 발행한다")
-    void approve_publishesApprovedEvent() {
-        SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
-
-        salesOrderService.approve(HQ, "HQ002", "SO-2026-0012");
-
-        ArgumentCaptor<SalesOrderApprovedEvent> event = ArgumentCaptor.forClass(SalesOrderApprovedEvent.class);
-        verify(eventPublisher).publishEvent(event.capture());
-        assertThat(event.getValue().soNumber()).isEqualTo("SO-2026-0012");
-        assertThat(event.getValue().toWarehouseCode()).isEqualTo("WH-BR-001");
-        assertThat(event.getValue().approvedBy()).isEqualTo("HQ002");
-        assertThat(event.getValue().traceId()).isNotBlank();
-    }
-
-    @Test
     @DisplayName("승인하면 재고를 예약하고 승인자와 승인일을 남긴다")
     void approve_reservesStockAndApproves() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
+                .thenReturn(new SalesOrderApprovalTransactions.Attempt(order, "HQ002", true));
+        LocalDate approvedDate = LocalDate.of(2026, 12, 8);
+        when(approvalTransactions.complete(eq("SO-2026-0012"), eq("HQ002"), eq(approvedDate), anyString()))
+                .thenAnswer(invocation -> {
+                    order.approve("HQ002", approvedDate);
+                    return order;
+                });
 
         SalesOrderResponse response = salesOrderService.approve(HQ, "HQ002", "SO-2026-0012");
 
@@ -606,7 +599,8 @@ class SalesOrderServiceTest {
     @DisplayName("재고가 부족하면 REQUESTED 상태로 남는다")
     void approve_insufficientStock_keepsRequested() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
+                .thenReturn(new SalesOrderApprovalTransactions.Attempt(order, "HQ002", true));
         doThrow(new BusinessException(SalesOrderErrorCode.INSUFFICIENT_STOCK))
                 .when(stockClient).reserve(order, "HQ002");
 
@@ -616,6 +610,7 @@ class SalesOrderServiceTest {
 
         assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
         assertThat(order.getApprovedBy()).isNull();
+        verify(approvalTransactions).discardFirstAttempt("SO-2026-0012");
         verifyNoInteractions(eventPublisher);
     }
 
@@ -632,9 +627,8 @@ class SalesOrderServiceTest {
     @Test
     @DisplayName("이미 승인한 발주는 재고를 다시 예약하지 않고 거부한다")
     void approve_alreadyApproved_rejected() {
-        SalesOrder order = requestedOrder();
-        order.approve("HQ001", LocalDate.of(2026, 12, 8));
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
+                .thenThrow(new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
 
         assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "SO-2026-0012"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
@@ -647,7 +641,7 @@ class SalesOrderServiceTest {
     @DisplayName("거절하면 REJECTED로 바꾸고 사유를 저장해 응답한다")
     void reject_savesReason() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         SalesOrderResponse response = salesOrderService.reject(HQ, "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, "본사 재고 없음"));
@@ -662,7 +656,7 @@ class SalesOrderServiceTest {
     @DisplayName("사유가 OTHER인데 메모가 비어 있으면 거절할 수 없다")
     void reject_otherWithoutMemo_validationError() {
         SalesOrder order = requestedOrder();
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.reject(HQ, "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OTHER, " ")))
@@ -677,7 +671,7 @@ class SalesOrderServiceTest {
     void reject_alreadyApproved_rejected() {
         SalesOrder order = requestedOrder();
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012")).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.reject(HQ, "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, null)))

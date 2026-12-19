@@ -429,7 +429,9 @@ public interface SalesOrderControllerDocs {
             - 출고 창고는 SO에 저장된 지점 담당 창고이고, 라인의 요청 수량 전체를 예약함
             - 출고 창고의 가용 재고(현재고 - 예약 재고)가 부족하면 409 `INSUFFICIENT_STOCK`이며 `errors`에 부족한 `SKU@창고코드`가 담김. 이때 상태는 `REQUESTED`로 유지되고 예약도 반영되지 않음
             - 승인하면 상태가 `APPROVED`가 되고 승인자(`approvedBy`)는 `X-Employee-Number`, 승인일(`approvedAt`)은 Asia/Seoul 오늘 날짜로 저장됨
-            - 예약은 SO 번호로 정한 키로 요청하므로 같은 SO를 다시 요청해도 재고는 한 번만 예약됨
+            - 예약은 SO 번호로 정한 명령 ID로 조회함. 이미 반영된 예약은 다시 요청하지 않고 승인을 완료함
+            - 예약 재전송은 최초 요청자의 사번을 사용하고, 발주의 승인자는 승인을 완료한 담당자로 기록함
+            - 승인 진행 중에는 취소와 거절이 409 `STOCK_COMMAND_BUSY`로 제한됨. 예약 결과가 불확실하면 본사에서 승인 요청을 다시 보내야 함
             - 승인이 저장된 뒤 도착 지점의 `BRANCH_MANAGER`, `BRANCH_STAFF`에게 `SO_SHIPPED` 알림을 보냄. 알림 실패는 승인 결과에 영향 없음
             - 본문은 없음
             """)
@@ -646,7 +648,10 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "409",
-                    description = "- `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우",
+                    description = """
+                            - `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우
+                            - `STOCK_COMMAND_BUSY`: 승인 예약을 처리 중이거나 결과를 확인해야 하는 경우
+                            """,
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -754,7 +759,7 @@ public interface SalesOrderControllerDocs {
                     responseCode = "409",
                     description = """
                             - `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 또는 `APPROVED` 상태가 아닌 경우
-                            - `STOCK_COMMAND_BUSY`: 도착 입고가 시작된 SO를 취소하려는 경우
+                            - `STOCK_COMMAND_BUSY`: 승인 예약을 처리 중이거나 도착 입고가 시작된 SO를 취소하려는 경우
                             """,
                     content = @Content(
                             mediaType = JSON,

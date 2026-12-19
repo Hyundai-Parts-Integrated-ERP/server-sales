@@ -68,6 +68,44 @@ class StockClientTest {
     }
 
     @Test
+    @DisplayName("재고 명령 조회가 200이면 이동 이력이 없는 예약도 반영된 것으로 판단한다")
+    void isReservationCommitted_successWithEmptyMovements() {
+        server.expect(requestTo("http://inventory/internal/stocks/commands/SO_RESERVE%3ASO-2026-0012"))
+                .andRespond(withSuccess("{\"movementIds\":[],\"stocks\":[]}", MediaType.APPLICATION_JSON));
+
+        assertThat(stockClient.isReservationCommitted("SO-2026-0012")).isTrue();
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("Inventory가 미반영 코드를 돌려주면 같은 명령으로 재시도할 수 있다")
+    void isReservationCommitted_notCommitted() {
+        server.expect(requestTo("http://inventory/internal/stocks/commands/SO_RESERVE%3ASO-2026-0012"))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON)
+                        .body("""
+                                {"code":"STOCK_COMMAND_NOT_COMMITTED"}
+                                """));
+
+        assertThat(stockClient.isReservationCommitted("SO-2026-0012")).isFalse();
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("다른 404는 예약 미반영으로 처리하지 않는다")
+    void isReservationCommitted_unexpectedNotFound() {
+        server.expect(requestTo("http://inventory/internal/stocks/commands/SO_RESERVE%3ASO-2026-0012"))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON)
+                        .body("""
+                                {"code":"NOT_FOUND"}
+                                """));
+
+        assertThatThrownBy(() -> stockClient.isReservationCommitted("SO-2026-0012"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
+                        .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+        server.verify();
+    }
+
+    @Test
     @DisplayName("Inventory의 재고 부족 응답을 부족 라인과 함께 INSUFFICIENT_STOCK으로 바꾼다")
     void reserve_insufficientStock() {
         server.expect(requestTo(RESERVE_URL))
