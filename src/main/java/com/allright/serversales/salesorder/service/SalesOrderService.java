@@ -202,7 +202,7 @@ public class SalesOrderService {
     }
 
     @Transactional
-    public SalesOrderResponse cancel(Tenancy tenancy, String employeeNumber, String soNumber,
+    public SalesOrderResponse cancel(Tenancy tenancy, String employeeNumber, String role, String soNumber,
                                      SalesOrderCancelRequest request) {
         SalesOrder order = salesOrderRepository.findBySoNumberForUpdate(soNumber)
                 // 지점은 자기 지점 발주만 볼 수 있으므로 범위 밖은 404 반환
@@ -210,8 +210,7 @@ public class SalesOrderService {
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
 
         if (tenancy.isBranch()) {
-            // 같은 지점이어도 남이 작성한 발주는 건드리지 못하게 함
-            if (!order.getRequestedBy().equals(employeeNumber)) {
+            if (!"BRANCH_MANAGER".equals(role) && !order.getRequestedBy().equals(employeeNumber)) {
                 throw new BusinessException(CommonErrorCode.FORBIDDEN);
             }
             // 승인된 발주는 예약된 재고를 풀어야 해서 본사만 취소 가능

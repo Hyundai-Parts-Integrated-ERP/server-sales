@@ -154,7 +154,7 @@ class SalesOrderReceiptRecoveryTest {
 
     private void assertCancellationBlocked() {
         assertThatThrownBy(() -> salesOrderService.cancel(
-                HQ, "HQ001", order.getSoNumber(), new SalesOrderCancelRequest("입고 지연")))
+                HQ, "HQ001", "HQ_MANAGER", order.getSoNumber(), new SalesOrderCancelRequest("입고 지연")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.STOCK_COMMAND_BUSY));
         verify(stockClient, never()).release(any(), anyString());

@@ -705,7 +705,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        SalesOrderResponse response = salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
+        SalesOrderResponse response = salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, null, "SO-2026-0012",
                 new SalesOrderCancelRequest("중복 작성"));
 
         assertThat(response.status()).isEqualTo("CANCELED");
@@ -719,7 +719,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, "BR999", "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, "BR999", null, "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.FORBIDDEN));
@@ -734,7 +734,7 @@ class SalesOrderServiceTest {
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, null, "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.FORBIDDEN));
@@ -750,7 +750,7 @@ class SalesOrderServiceTest {
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
         assertThatThrownBy(() -> salesOrderService.cancel(new Tenancy("BRANCH", "WH-BR-002"),
-                EMPLOYEE_NUMBER, "SO-2026-0012", new SalesOrderCancelRequest("사유")))
+                EMPLOYEE_NUMBER, "BRANCH_MANAGER", "SO-2026-0012", new SalesOrderCancelRequest("사유")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
 
@@ -763,7 +763,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
+        SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ001", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderCancelRequest("지점 요청"));
 
         assertThat(response.status()).isEqualTo("CANCELED");
@@ -777,7 +777,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderCancelRequest(" ")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.VALIDATION_ERROR));
@@ -792,7 +792,7 @@ class SalesOrderServiceTest {
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ002", "SO-2026-0012",
+        SalesOrderResponse response = salesOrderService.cancel(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderCancelRequest("재고 오류"));
 
         assertThat(response.status()).isEqualTo("CANCELED");
@@ -808,7 +808,7 @@ class SalesOrderServiceTest {
         doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
                 .when(stockClient).release(order, "HQ002");
 
-        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ002", "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderCancelRequest("재고 오류")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
@@ -823,7 +823,7 @@ class SalesOrderServiceTest {
         order.reject(RejectReason.OUT_OF_STOCK, null);
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.cancel(HQ, "HQ001", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
@@ -839,7 +839,7 @@ class SalesOrderServiceTest {
         order.cancel("먼저 취소");
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.cancel(BRANCH, EMPLOYEE_NUMBER, null, "SO-2026-0012",
                 new SalesOrderCancelRequest("사유")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
