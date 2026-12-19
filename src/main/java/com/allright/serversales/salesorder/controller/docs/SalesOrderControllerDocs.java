@@ -674,7 +674,8 @@ public interface SalesOrderControllerDocs {
     @Operation(summary = "발주 요청 취소",
             description = """
             발주 요청(SO)을 취소함
-            - 지점(`BRANCH`)은 본인이 작성한(`requestedBy`가 `X-Employee-Number`와 같은) 자기 지점의 `REQUESTED` SO만 취소 가능함. 사유는 선택임
+            - 지점장(`BRANCH_MANAGER`)은 자기 지점의 모든 `REQUESTED` SO를 취소할 수 있음
+            - 그 외 지점 사용자는 자기 지점에서 본인이 작성한 `REQUESTED` SO만 취소할 수 있음. 지점의 취소 사유는 선택임
             - 본사(`HQ`)는 `REQUESTED`와 `APPROVED` SO를 취소 가능함. 사유(`reason`)가 필수이고 비어 있으면 400 `VALIDATION_ERROR`임
             - 취소하면 상태가 `CANCELED`가 되고 사유가 `cancelReason`으로 저장됨. 지점은 상세 조회에서 사유를 확인함
             - `APPROVED` SO를 취소하면 Inventory에 예약 해제를 요청한 뒤 `CANCELED`로 바꿈. 해제가 실패하면 상태는 `APPROVED`로 유지됨
@@ -723,7 +724,7 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "403",
-                    description = "- `FORBIDDEN`: 지점이 다른 사람이 작성한 SO를 취소하는 경우, 지점이 `APPROVED` SO를 취소하는 경우",
+                    description = "- `FORBIDDEN`: 지점장이 아닌 지점 사용자가 다른 사람이 작성한 SO를 취소하는 경우, 지점이 `APPROVED` SO를 취소하는 경우",
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -787,10 +788,13 @@ public interface SalesOrderControllerDocs {
             @Parameter(description = "소속 코드. 지점이면 자기 지점 창고 코드. Gateway가 채움", example = "WH-BR-001")
             String tenancyCode,
 
-            @Parameter(description = "취소하는 사람의 사원번호. 필수이고 30자 이하임. 지점은 SO의 작성자(`requestedBy`)와 같아야 함. APPROVED 취소 시 예약 해제의 요청자로 전달됨. Gateway가 채움",
+            @Parameter(description = "취소하는 사람의 사원번호. 필수이고 30자 이하임. APPROVED 취소 시 예약 해제의 요청자로 전달됨. Gateway가 채움",
                     example = "BR003")
             @NotBlank @Size(max = 30)
             String employeeNumber,
+
+            @Parameter(description = "사용자 역할. Gateway가 채움", example = "BRANCH_MANAGER")
+            String role,
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber,
