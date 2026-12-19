@@ -29,6 +29,7 @@ public interface DashboardControllerDocs {
             - 본사(`HQ`)만 조회 가능하고 지점(`BRANCH`)은 403 `FORBIDDEN`임
             - `inventory`는 Inventory의 전체 창고 기준 재고 KPI, `procurement`는 Procurement의 구매 KPI, `sales`는 Sales의 전체 지점 발주 KPI임
             - `procurement.inTransitCount`는 확정되고 아직 입고되지 않은 구매 주문 수, `delayedCount`는 그중 도착 예정일이 지난 수임
+            - Inventory와 Procurement는 동시에 조회하고 성공한 외부 집계만 최대 1분 재사용함
             - `sales.requestedCount`는 `REQUESTED` 발주 수, `approvedCount`는 `APPROVED` 발주 수이며 기간 제한 없이 집계함
             - Inventory나 Procurement 호출이 실패하면 해당 필드만 `null`이고 `unavailableServices`에 `inventory`, `procurement`를 넣어 200으로 응답함
             - 두 서비스가 모두 실패해도 `sales`는 Sales 자체 데이터라 200으로 응답함
@@ -371,6 +372,7 @@ public interface DashboardControllerDocs {
             - `dailyMovements`는 Inventory의 입고(`INBOUND`), 출고(`OUTBOUND`) 이력 건수를 날짜별로 센 값임. 수량 합계가 아니라 이력 건수임
             - `salesOrderStatus`는 요청일이 기간 안인 발주를 상태별로 센 값이며 건수가 없는 상태도 0으로 담음
             - `purchaseOrderStatus`는 작성일이 기간 안인 구매 주문을 상태별로 센 값임
+            - 외부 차트 집계는 동시 호출 수를 제한하며 서비스별로 최대 10초 기다림. 성공한 집계만 최대 1분 재사용함
             - Inventory나 Procurement 호출이 실패하면 해당 필드만 `null`이고 `unavailableServices`에 `inventory`, `procurement`를 넣어 200으로 응답함. 일부 날짜나 상태만 담지 않음
             - `X-User-Role`은 Procurement 호출에 그대로 전달함
             """)

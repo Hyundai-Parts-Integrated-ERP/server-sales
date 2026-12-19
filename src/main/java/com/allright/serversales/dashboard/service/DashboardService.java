@@ -1,9 +1,6 @@
 package com.allright.serversales.dashboard.service;
 
-import com.allright.serversales.dashboard.client.InventoryMovementClient;
 import com.allright.serversales.dashboard.client.InventorySummaryClient;
-import com.allright.serversales.dashboard.client.ProcurementStatusClient;
-import com.allright.serversales.dashboard.client.ProcurementSummaryClient;
 import com.allright.serversales.dashboard.client.ProcurementTodoClient;
 import com.allright.serversales.dashboard.client.WarehouseNameClient;
 import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
@@ -36,7 +33,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -49,19 +45,15 @@ public class DashboardService {
 
     private static final int MIN_CHART_DAYS = 1;
     private static final int MAX_CHART_DAYS = 30;
-    // Procurement의 enum을 가져오지 않고, 차트에 나오는 순서를 여기서 고정함
-    private static final List<String> PURCHASE_ORDER_STATUSES =
-            List.of("DRAFT", "CONFIRMED", "RECEIVED", "CANCELED");
 
     private final SalesOrderRepository salesOrderRepository;
     private final SalesOrderService salesOrderService;
     private final DashboardTodoQueryService todoQueryService;
     private final WarehouseNameClient warehouseNameClient;
     private final ProcurementTodoClient procurementTodoClient;
-    private final InventoryMovementClient inventoryMovementClient;
-    private final ProcurementStatusClient procurementStatusClient;
     private final InventorySummaryClient inventorySummaryClient;
-    private final ProcurementSummaryClient procurementSummaryClient;
+    private final DashboardCalls calls;
+    private final DashboardExternalAggregates externalAggregates;
     private final Clock clock;
 
     public DashboardSummaryResponse getSummary(Tenancy tenancy, String role) {
@@ -72,12 +64,11 @@ public class DashboardService {
 
         // 본사 소속이면 getKpi가 전체 지점을 집계하므로 별도 집계 쿼리를 만들지 않음
         SalesOrderKpiResponse kpi = salesOrderService.getKpi(tenancy);
-        // 실패한 서비스 이름을 모아 응답에 알려주고, 나머지 값은 그대로 내려줌
+        var inventoryResult = externalAggregates.inventorySummary();
+        var procurementResult = externalAggregates.procurementSummary(role);
         List<String> unavailableServices = new ArrayList<>();
-        DashboardSummaryResponse.Inventory inventory =
-                fetch("inventory", inventorySummaryClient::getSummary, unavailableServices);
-        DashboardSummaryResponse.Procurement procurement =
-                fetch("procurement", () -> procurementSummaryClient.getSummary(role), unavailableServices);
+        var inventory = fetch("inventory", () -> calls.await(inventoryResult), unavailableServices);
+        var procurement = fetch("procurement", () -> calls.await(procurementResult), unavailableServices);
 
         return new DashboardSummaryResponse(
                 inventory,
@@ -95,6 +86,9 @@ public class DashboardService {
 
         LocalDate today = LocalDate.now(clock);
         var orders = todoQueryService.findOrders(type, today);
+        // 오늘 포함 365일은 Procurement가 허용하는 최대 조회 기간임
+        var procurementResult = orders.delayed() == null ? null
+                : calls.submit(() -> procurementTodoClient.findConfirmedOrders(role, today.minusDays(364), today));
 
         List<String> unavailableServices = new ArrayList<>();
         Map<String, String> branchNames = new HashMap<>();
@@ -115,7 +109,7 @@ public class DashboardService {
         List<DashboardTodosResponse.SalesOrderTodo> receiptPending = toTodos(orders.receiptPending(), branchNames);
 
         List<DashboardTodosResponse.DelayedTodo> delayed = null;
-        if (orders.delayed() != null) {
+        if (procurementResult != null) {
             List<DashboardTodosResponse.DelayedTodo> delayedSalesOrders = orders.delayed().stream()
                     .map(order -> new DashboardTodosResponse.DelayedTodo(
                             DashboardTodosResponse.DelayedType.SALES_ORDER,
@@ -124,10 +118,8 @@ public class DashboardService {
                             ChronoUnit.DAYS.between(order.desiredDate(), today)))
                     .toList();
 
-            // 오늘 포함 365일은 Procurement가 허용하는 최대 조회 기간임
             List<ProcurementTodoClient.PurchaseOrderItem> confirmedOrders = fetch("procurement",
-                    () -> procurementTodoClient.findConfirmedOrders(role, today.minusDays(364), today),
-                    unavailableServices);
+                    () -> calls.await(procurementResult), unavailableServices);
             // 조회에 실패했으면 구매 주문 지연만 비우고 발주 지연은 그대로 내려줌
             List<DashboardTodosResponse.DelayedTodo> delayedPurchaseOrders = confirmedOrders == null
                     ? List.of()
@@ -210,29 +202,11 @@ public class DashboardService {
             salesOrderStatus.put(count.status(), count.count());
         }
 
-        // 실패한 서비스 이름을 모아 응답에 알려주고, Sales 자체 집계는 그대로 내려줌
+        var inventoryResult = externalAggregates.inventoryChart(from, today);
+        var procurementResult = externalAggregates.procurementChart(role, from, today);
         List<String> unavailableServices = new ArrayList<>();
-        // 하루라도 실패하면 일부 날짜만 보이는 차트가 되므로 전체를 실패로 보고 null로 둠
-        List<DashboardChartsResponse.DailyMovement> dailyMovements = fetch("inventory", () -> {
-            List<DashboardChartsResponse.DailyMovement> result = new ArrayList<>();
-            // 차트가 왼쪽에서 오른쪽으로 시간 순서대로 그려지도록 오래된 날부터 담음
-            for (LocalDate date = from; !date.isAfter(today); date = date.plusDays(1)) {
-                result.add(new DashboardChartsResponse.DailyMovement(
-                        date,
-                        inventoryMovementClient.countInbound(date),
-                        inventoryMovementClient.countOutbound(date)));
-            }
-            return result;
-        }, unavailableServices);
-
-        // 상태 하나라도 실패하면 일부 상태만 보이는 차트가 되므로 전체를 실패로 보고 null로 둠
-        Map<String, Long> purchaseOrderStatus = fetch("procurement", () -> {
-            Map<String, Long> result = new LinkedHashMap<>();
-            for (String status : PURCHASE_ORDER_STATUSES) {
-                result.put(status, procurementStatusClient.count(role, status, from, today));
-            }
-            return result;
-        }, unavailableServices);
+        var dailyMovements = fetch("inventory", () -> calls.await(inventoryResult), unavailableServices);
+        var purchaseOrderStatus = fetch("procurement", () -> calls.await(procurementResult), unavailableServices);
 
         return new DashboardChartsResponse(dailyMovements, salesOrderStatus, purchaseOrderStatus, unavailableServices);
     }
