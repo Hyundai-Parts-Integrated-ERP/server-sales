@@ -22,6 +22,7 @@ import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -31,14 +32,21 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 import org.springframework.web.client.ResourceAccessException;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -88,13 +96,66 @@ class DashboardServiceTest {
             ZoneId.of("Asia/Seoul"));
 
     private DashboardService dashboardService;
+    private DashboardCalls calls;
+    private final AtomicLong cacheTime = new AtomicLong();
 
     @BeforeEach
     void setUp() {
+        calls = new DashboardCalls();
+        var externalAggregates = new DashboardExternalAggregates(calls, inventorySummaryClient,
+                procurementSummaryClient, inventoryMovementClient, procurementStatusClient, cacheTime::get);
         dashboardService = new DashboardService(salesOrderRepository, salesOrderService,
                 new DashboardTodoQueryService(salesOrderRepository), warehouseNameClient,
-                procurementTodoClient, inventoryMovementClient, procurementStatusClient,
-                inventorySummaryClient, procurementSummaryClient, clock);
+                procurementTodoClient, inventorySummaryClient, calls, externalAggregates, clock);
+    }
+
+    @AfterEach
+    void shutDownCalls() {
+        calls.shutdown();
+    }
+
+    @Test
+    @DisplayName("본사 요약에서 Inventory 응답을 기다리는 동안 Procurement 조회를 시작한다")
+    void getSummary_startsIndependentExternalCallsConcurrently() {
+        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
+        var procurementStarted = new CountDownLatch(1);
+        when(inventorySummaryClient.getSummary()).thenAnswer(invocation -> {
+            assertThat(procurementStarted.await(2, TimeUnit.SECONDS))
+                    .as("Inventory 응답 전 Procurement 조회 시작")
+                    .isTrue();
+            return new DashboardSummaryResponse.Inventory(0, 0, 0, 0);
+        });
+        when(procurementSummaryClient.getSummary(HQ_ROLE)).thenAnswer(invocation -> {
+            procurementStarted.countDown();
+            return new DashboardSummaryResponse.Procurement(0, 0);
+        });
+
+        assertThat(dashboardService.getSummary(HQ, HQ_ROLE).unavailableServices()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("본사 KPI는 성공한 외부 집계만 1분 재사용하고 Sales는 다시 집계한다")
+    void getSummary_cachesSuccessForOneMinute() {
+        when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
+        var inventory = new DashboardSummaryResponse.Inventory(0, 0, 0, 0);
+        when(inventorySummaryClient.getSummary()).thenReturn(inventory);
+        var procurement = new DashboardSummaryResponse.Procurement(2, 1);
+        when(procurementSummaryClient.getSummary(HQ_ROLE))
+                .thenThrow(new ResourceAccessException("timeout"))
+                .thenReturn(procurement);
+
+        assertThat(dashboardService.getSummary(HQ, HQ_ROLE).unavailableServices()).containsExactly("procurement");
+        assertThat(dashboardService.getSummary(HQ, HQ_ROLE).procurement()).isEqualTo(procurement);
+        cacheTime.addAndGet(Duration.ofSeconds(59).toNanos());
+        assertThat(dashboardService.getSummary(HQ, HQ_ROLE).inventory()).isEqualTo(inventory);
+        verify(inventorySummaryClient).getSummary();
+        verify(procurementSummaryClient, times(2)).getSummary(HQ_ROLE);
+
+        cacheTime.addAndGet(Duration.ofSeconds(2).toNanos());
+        assertThat(dashboardService.getSummary(HQ, HQ_ROLE).unavailableServices()).isEmpty();
+        verify(inventorySummaryClient, times(2)).getSummary();
+        verify(procurementSummaryClient, times(3)).getSummary(HQ_ROLE);
+        verify(salesOrderService, times(4)).getKpi(HQ);
     }
 
     @Test
@@ -255,6 +316,28 @@ class DashboardServiceTest {
                 .containsExactly("서초점");
         verify(warehouseNameClient, times(1)).getName("WH-BR-001");
         assertThat(response.unavailableServices()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("본사 할 일의 두 외부 조회는 병행하고 응답을 캐시하지 않는다")
+    void getTodos_fetchesBothServicesConcurrentlyWithoutCaching() {
+        when(salesOrderRepository.findTop7ByStatusOrderByRequestedAtDescIdDesc(SalesOrderStatus.REQUESTED))
+                .thenReturn(List.of(todoOrder("SO-2026-0011", "WH-BR-001")));
+        var procurementStarted = new CountDownLatch(1);
+        when(warehouseNameClient.getName("WH-BR-001")).thenAnswer(invocation -> {
+            assertThat(procurementStarted.await(2, TimeUnit.SECONDS)).isTrue();
+            return "강남점";
+        });
+        when(procurementTodoClient.findConfirmedOrders(eq(HQ_ROLE), any(), any())).thenAnswer(invocation -> {
+            procurementStarted.countDown();
+            return List.of();
+        });
+
+        assertThat(dashboardService.getTodos(HQ, HQ_ROLE, null).unavailableServices()).isEmpty();
+        assertThat(dashboardService.getTodos(HQ, HQ_ROLE, null).unavailableServices()).isEmpty();
+
+        verify(warehouseNameClient, times(2)).getName("WH-BR-001");
+        verify(procurementTodoClient, times(2)).findConfirmedOrders(eq(HQ_ROLE), any(), any());
     }
 
     @Test
@@ -528,6 +611,69 @@ class DashboardServiceTest {
                 entry("CONFIRMED", 4L),
                 entry("RECEIVED", 6L),
                 entry("CANCELED", 0L));
+    }
+
+    @Test
+    @DisplayName("차트는 기간과 Procurement 역할별로 성공 집계만 재사용한다")
+    void getCharts_cachesSuccessfulAggregatesByPeriodAndRole() {
+        LocalDate today = LocalDate.of(2026, 12, 8);
+        when(inventoryMovementClient.countInbound(today))
+                .thenThrow(new ResourceAccessException("timeout"))
+                .thenReturn(3L);
+
+        var failed = dashboardService.getCharts(HQ, HQ_ROLE, 1);
+        assertThat(failed.dailyMovements()).isNull();
+        assertThat(failed.unavailableServices()).containsExactly("inventory");
+        var recovered = dashboardService.getCharts(HQ, HQ_ROLE, 1);
+        assertThat(recovered.dailyMovements()).containsExactly(new DashboardChartsResponse.DailyMovement(today, 3, 0));
+        assertThat(dashboardService.getCharts(HQ, HQ_ROLE, 1).dailyMovements())
+                .isEqualTo(recovered.dailyMovements());
+        assertThat(dashboardService.getCharts(HQ, "HQ_STAFF", 1).dailyMovements())
+                .isEqualTo(recovered.dailyMovements());
+        assertThat(dashboardService.getCharts(HQ, HQ_ROLE, 2).dailyMovements()).hasSize(2);
+
+        verify(inventoryMovementClient, times(3)).countInbound(today);
+        verify(procurementStatusClient, times(4)).count(eq(HQ_ROLE), any(), eq(today), eq(today));
+        verify(procurementStatusClient, times(4)).count(eq("HQ_STAFF"), any(), eq(today), eq(today));
+        verify(procurementStatusClient, times(4)).count(eq(HQ_ROLE), any(), eq(today.minusDays(1)), eq(today));
+    }
+
+    @Test
+    @DisplayName("여러 차트를 동시에 조회해도 외부 호출의 동시 실행 수는 8개 이하다")
+    void getCharts_limitsConcurrentCallsAcrossRequests() throws Exception {
+        var active = new AtomicInteger();
+        var peak = new AtomicInteger();
+        var reachedLimit = new CountDownLatch(8);
+        var release = new CountDownLatch(1);
+        Answer<Long> delayedCount = invocation -> {
+            int count = active.incrementAndGet();
+            peak.accumulateAndGet(count, Math::max);
+            reachedLimit.countDown();
+            try {
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                return 1L;
+            } finally {
+                active.decrementAndGet();
+            }
+        };
+        when(inventoryMovementClient.countInbound(any())).thenAnswer(delayedCount);
+        when(inventoryMovementClient.countOutbound(any())).thenAnswer(delayedCount);
+        when(procurementStatusClient.count(any(), any(), any(), any())).thenAnswer(delayedCount);
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> dashboardService.getCharts(HQ, HQ_ROLE, 5));
+            var second = executor.submit(() -> dashboardService.getCharts(HQ, HQ_ROLE, 6));
+            try {
+                assertThat(reachedLimit.await(3, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                release.countDown();
+            }
+
+            assertThat(first.get(5, TimeUnit.SECONDS).unavailableServices()).isEmpty();
+            assertThat(second.get(5, TimeUnit.SECONDS).unavailableServices()).isEmpty();
+        }
+
+        assertThat(peak.get()).isEqualTo(8);
     }
 
     // 동작 2에서 만든 실패 처리가 처음부터 통과함. Procurement 실패까지 함께 확인함
