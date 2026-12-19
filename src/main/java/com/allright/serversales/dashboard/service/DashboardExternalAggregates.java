@@ -16,7 +16,6 @@ import org.springframework.web.client.RestClientException;
 
 import java.time.Duration;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -75,28 +74,14 @@ public class DashboardExternalAggregates {
 
     public CompletableFuture<List<DashboardChartsResponse.DailyMovement>> inventoryChart(LocalDate from, LocalDate to) {
         var period = new Period(from, to);
-        return cached(inventoryChart, period, "inventory", () -> queryMovements(period));
+        Supplier<List<DashboardChartsResponse.DailyMovement>> query =
+                () -> inventoryMovementClient.getDailyMovements(from, to);
+        return cached(inventoryChart, period, "inventory", () -> calls.queryChart(List.of(query)).getFirst());
     }
 
     public CompletableFuture<Map<String, Long>> procurementChart(String role, LocalDate from, LocalDate to) {
         var key = new ProcurementPeriod(role, new Period(from, to));
         return cached(procurementChart, key, "procurement", () -> queryPurchaseOrderCounts(key));
-    }
-
-    private List<DashboardChartsResponse.DailyMovement> queryMovements(Period period) {
-        List<LocalDate> dates = period.from().datesUntil(period.to().plusDays(1)).toList();
-        List<Supplier<Long>> queries = new ArrayList<>(dates.size() * 2);
-        for (LocalDate date : dates) {
-            queries.add(() -> inventoryMovementClient.countInbound(date));
-            queries.add(() -> inventoryMovementClient.countOutbound(date));
-        }
-
-        List<Long> counts = calls.queryChart(queries);
-        List<DashboardChartsResponse.DailyMovement> result = new ArrayList<>(dates.size());
-        for (int i = 0; i < dates.size(); i++) {
-            result.add(new DashboardChartsResponse.DailyMovement(dates.get(i), counts.get(i * 2), counts.get(i * 2 + 1)));
-        }
-        return List.copyOf(result);
     }
 
     private Map<String, Long> queryPurchaseOrderCounts(ProcurementPeriod key) {

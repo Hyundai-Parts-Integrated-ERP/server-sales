@@ -577,21 +577,19 @@ class DashboardServiceTest {
     @Test
     @DisplayName("일별 입출고는 days일 동안 오래된 날부터 하루에 한 항목씩 입고와 출고 건수를 담는다")
     void getCharts_dailyMovements_oneEntryPerDayOldestFirst() {
-        // 고정 시계의 오늘은 12-08이라 3일이면 12-06, 12-07, 12-08임
-        when(inventoryMovementClient.countInbound(LocalDate.of(2026, 12, 6))).thenReturn(5L);
-        when(inventoryMovementClient.countOutbound(LocalDate.of(2026, 12, 6))).thenReturn(1L);
-        when(inventoryMovementClient.countInbound(LocalDate.of(2026, 12, 7))).thenReturn(0L);
-        when(inventoryMovementClient.countOutbound(LocalDate.of(2026, 12, 7))).thenReturn(2L);
-        when(inventoryMovementClient.countInbound(LocalDate.of(2026, 12, 8))).thenReturn(4L);
-        when(inventoryMovementClient.countOutbound(LocalDate.of(2026, 12, 8))).thenReturn(3L);
+        LocalDate from = LocalDate.of(2026, 12, 6);
+        LocalDate today = LocalDate.of(2026, 12, 8);
+        var days = List.of(
+                new DashboardChartsResponse.DailyMovement(from, 5, 1),
+                new DashboardChartsResponse.DailyMovement(from.plusDays(1), 0, 2),
+                new DashboardChartsResponse.DailyMovement(today, 4, 3));
+        when(inventoryMovementClient.getDailyMovements(from, today)).thenReturn(days);
 
         DashboardChartsResponse response = dashboardService.getCharts(HQ, HQ_ROLE, 3);
 
-        assertThat(response.dailyMovements()).containsExactly(
-                new DashboardChartsResponse.DailyMovement(LocalDate.of(2026, 12, 6), 5, 1),
-                new DashboardChartsResponse.DailyMovement(LocalDate.of(2026, 12, 7), 0, 2),
-                new DashboardChartsResponse.DailyMovement(LocalDate.of(2026, 12, 8), 4, 3));
+        assertThat(response.dailyMovements()).containsExactlyElementsOf(days);
         assertThat(response.unavailableServices()).isEmpty();
+        verify(inventoryMovementClient).getDailyMovements(from, today);
     }
 
     @Test
@@ -617,9 +615,11 @@ class DashboardServiceTest {
     @DisplayName("차트는 기간과 Procurement 역할별로 성공 집계만 재사용한다")
     void getCharts_cachesSuccessfulAggregatesByPeriodAndRole() {
         LocalDate today = LocalDate.of(2026, 12, 8);
-        when(inventoryMovementClient.countInbound(today))
+        when(inventoryMovementClient.getDailyMovements(today, today))
                 .thenThrow(new ResourceAccessException("timeout"))
-                .thenReturn(3L);
+                .thenReturn(List.of(new DashboardChartsResponse.DailyMovement(today, 3, 0)));
+        when(inventoryMovementClient.getDailyMovements(today.minusDays(1), today))
+                .thenReturn(emptyMovements(today.minusDays(1), today));
 
         var failed = dashboardService.getCharts(HQ, HQ_ROLE, 1);
         assertThat(failed.dailyMovements()).isNull();
@@ -632,7 +632,8 @@ class DashboardServiceTest {
                 .isEqualTo(recovered.dailyMovements());
         assertThat(dashboardService.getCharts(HQ, HQ_ROLE, 2).dailyMovements()).hasSize(2);
 
-        verify(inventoryMovementClient, times(3)).countInbound(today);
+        verify(inventoryMovementClient, times(2)).getDailyMovements(today, today);
+        verify(inventoryMovementClient).getDailyMovements(today.minusDays(1), today);
         verify(procurementStatusClient, times(4)).count(eq(HQ_ROLE), any(), eq(today), eq(today));
         verify(procurementStatusClient, times(4)).count(eq("HQ_STAFF"), any(), eq(today), eq(today));
         verify(procurementStatusClient, times(4)).count(eq(HQ_ROLE), any(), eq(today.minusDays(1)), eq(today));
@@ -656,8 +657,10 @@ class DashboardServiceTest {
                 active.decrementAndGet();
             }
         };
-        when(inventoryMovementClient.countInbound(any())).thenAnswer(delayedCount);
-        when(inventoryMovementClient.countOutbound(any())).thenAnswer(delayedCount);
+        when(inventoryMovementClient.getDailyMovements(any(), any())).thenAnswer(invocation -> {
+            delayedCount.answer(invocation);
+            return emptyMovements(invocation.getArgument(0), invocation.getArgument(1));
+        });
         when(procurementStatusClient.count(any(), any(), any(), any())).thenAnswer(delayedCount);
 
         try (var executor = Executors.newFixedThreadPool(2)) {
@@ -676,11 +679,17 @@ class DashboardServiceTest {
         assertThat(peak.get()).isEqualTo(8);
     }
 
+    private List<DashboardChartsResponse.DailyMovement> emptyMovements(LocalDate from, LocalDate to) {
+        return from.datesUntil(to.plusDays(1))
+                .map(date -> new DashboardChartsResponse.DailyMovement(date, 0, 0))
+                .toList();
+    }
+
     // 동작 2에서 만든 실패 처리가 처음부터 통과함. Procurement 실패까지 함께 확인함
     @Test
     @DisplayName("Inventory와 Procurement 호출이 실패하면 해당 필드만 null이고 발주 상태 건수는 그대로 200 응답에 담는다")
     void getCharts_externalFails_nullAndUnavailable() {
-        when(inventoryMovementClient.countInbound(any())).thenThrow(new ResourceAccessException("timeout"));
+        when(inventoryMovementClient.getDailyMovements(any(), any())).thenThrow(new ResourceAccessException("timeout"));
         when(procurementStatusClient.count(eq(HQ_ROLE), any(), any(), any()))
                 .thenThrow(new ResourceAccessException("timeout"));
 
