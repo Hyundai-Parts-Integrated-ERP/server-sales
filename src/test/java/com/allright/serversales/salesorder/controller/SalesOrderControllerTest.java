@@ -17,6 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.springframework.http.MediaType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -320,6 +322,33 @@ class SalesOrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELED"))
                 .andExpect(jsonPath("$.cancelReason").value("중복 작성"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "BRANCH_MANAGER, WH-BR-001, false, 200, CANCELED",
+            "BRANCH_STAFF, WH-BR-001, false, 403, FORBIDDEN",
+            "BRANCH_MANAGER, WH-BR-002, false, 404, SALES_ORDER_NOT_FOUND",
+            "BRANCH_MANAGER, WH-BR-001, true, 403, FORBIDDEN"
+    })
+    @DisplayName("다른 직원의 발주 취소는 지점장에게 자기 지점의 승인 대기 건만 허용한다")
+    void cancel_anotherEmployeesOrder_checksRoleBranchAndStatus(
+            String role, String branchCode, boolean approved, int expectedStatus, String expectedResult) throws Exception {
+        SalesOrder order = orderTo("WH-BR-001");
+        if (approved) {
+            order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        }
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", branchCode)
+                        .header("X-Employee-Number", "BR999")
+                        .header("X-User-Role", role)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().is(expectedStatus))
+                .andExpect(jsonPath(expectedStatus == 200 ? "$.status" : "$.code").value(expectedResult));
     }
 
     @Test
