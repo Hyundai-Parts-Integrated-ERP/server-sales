@@ -22,12 +22,12 @@ import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -87,8 +87,15 @@ class DashboardServiceTest {
     private Clock clock = Clock.fixed(Instant.parse("2026-12-08T00:00:00Z"),
             ZoneId.of("Asia/Seoul"));
 
-    @InjectMocks
     private DashboardService dashboardService;
+
+    @BeforeEach
+    void setUp() {
+        dashboardService = new DashboardService(salesOrderRepository, salesOrderService,
+                new DashboardTodoQueryService(salesOrderRepository), warehouseNameClient,
+                procurementTodoClient, inventoryMovementClient, procurementStatusClient,
+                inventorySummaryClient, procurementSummaryClient, clock);
+    }
 
     @Test
     @DisplayName("본사는 전체 지점의 요청 건수와 승인 건수를 받는다")

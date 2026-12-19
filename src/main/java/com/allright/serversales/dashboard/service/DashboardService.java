@@ -15,8 +15,6 @@ import com.allright.serversales.global.auth.Tenancy;
 import com.allright.serversales.global.exception.BusinessException;
 import com.allright.serversales.global.exception.CommonErrorCode;
 import com.allright.serversales.global.exception.ErrorResponse;
-import com.allright.serversales.salesorder.domain.SalesOrder;
-import com.allright.serversales.salesorder.domain.SalesOrderLine;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
@@ -25,6 +23,7 @@ import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClientException;
 import org.springframework.stereotype.Service;
@@ -56,6 +55,7 @@ public class DashboardService {
 
     private final SalesOrderRepository salesOrderRepository;
     private final SalesOrderService salesOrderService;
+    private final DashboardTodoQueryService todoQueryService;
     private final WarehouseNameClient warehouseNameClient;
     private final ProcurementTodoClient procurementTodoClient;
     private final InventoryMovementClient inventoryMovementClient;
@@ -87,40 +87,18 @@ public class DashboardService {
                 unavailableServices);
     }
 
-    // 발주 라인은 지연 로딩이라, 요약 문구를 만드는 동안 트랜잭션을 유지함
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public DashboardTodosResponse getTodos(Tenancy tenancy, String role, DashboardTodoType type) {
         if (!tenancy.isHq()) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
-        // type이 없으면 3탭 전부, 있으면 그 탭만 계산해 불필요한 DB·외부 호출을 줄임
-        boolean withApproval = type == null || type == DashboardTodoType.APPROVAL_PENDING;
-        boolean withReceipt = type == null || type == DashboardTodoType.RECEIPT_PENDING;
-        boolean withDelayed = type == null || type == DashboardTodoType.DELAYED;
-
         LocalDate today = LocalDate.now(clock);
-        List<SalesOrder> requested = withApproval
-                ? salesOrderRepository.findTop7ByStatusOrderByRequestedAtDescIdDesc(SalesOrderStatus.REQUESTED)
-                : List.of();
-        List<SalesOrder> approved = withReceipt
-                ? salesOrderRepository.findTop7ByStatusOrderByApprovedAtDescIdDesc(SalesOrderStatus.APPROVED)
-                : List.of();
-        // 합친 뒤 7건으로 자르므로 발주 쪽도 7건이면 충분함
-        List<SalesOrder> delayedOrders = withDelayed
-                ? salesOrderRepository.findTop7ByStatusAndDesiredDateBeforeOrderByDesiredDateAscIdDesc(
-                        SalesOrderStatus.APPROVED, today)
-                : List.of();
+        var orders = todoQueryService.findOrders(type, today);
 
         List<String> unavailableServices = new ArrayList<>();
         Map<String, String> branchNames = new HashMap<>();
-        // 같은 지점이 여러 건이어도 코드마다 한 번만 물어 호출 수를 줄임
-        List<String> codes = Stream.of(requested, approved, delayedOrders)
-                .flatMap(List::stream)
-                .map(SalesOrder::getToWarehouseCode)
-                .distinct()
-                .toList();
-        for (String code : codes) {
+        for (String code : orders.branchCodes()) {
             // Inventory가 죽었으면 코드마다 타임아웃을 기다리지 않도록 첫 실패에서 멈춤
             if (unavailableServices.contains("inventory")) {
                 break;
@@ -133,26 +111,17 @@ public class DashboardService {
             }
         }
 
-        // 요청하지 않은 탭은 빈 목록과 구분되도록 null로 둠
-        List<DashboardTodosResponse.SalesOrderTodo> approvalPending = withApproval
-                ? requested.stream()
-                        .map(order -> toTodo(order, order.getRequestedAt(), branchNames))
-                        .toList()
-                : null;
-        List<DashboardTodosResponse.SalesOrderTodo> receiptPending = withReceipt
-                ? approved.stream()
-                        .map(order -> toTodo(order, order.getApprovedAt(), branchNames))
-                        .toList()
-                : null;
+        List<DashboardTodosResponse.SalesOrderTodo> approvalPending = toTodos(orders.approvalPending(), branchNames);
+        List<DashboardTodosResponse.SalesOrderTodo> receiptPending = toTodos(orders.receiptPending(), branchNames);
 
         List<DashboardTodosResponse.DelayedTodo> delayed = null;
-        if (withDelayed) {
-            List<DashboardTodosResponse.DelayedTodo> delayedSalesOrders = delayedOrders.stream()
+        if (orders.delayed() != null) {
+            List<DashboardTodosResponse.DelayedTodo> delayedSalesOrders = orders.delayed().stream()
                     .map(order -> new DashboardTodosResponse.DelayedTodo(
                             DashboardTodosResponse.DelayedType.SALES_ORDER,
-                            order.getSoNumber(),
-                            branchNames.get(order.getToWarehouseCode()),
-                            ChronoUnit.DAYS.between(order.getDesiredDate(), today)))
+                            order.soNumber(),
+                            branchNames.get(order.branchCode()),
+                            ChronoUnit.DAYS.between(order.desiredDate(), today)))
                     .toList();
 
             // 오늘 포함 365일은 Procurement가 허용하는 최대 조회 기간임
@@ -268,19 +237,16 @@ public class DashboardService {
         return new DashboardChartsResponse(dailyMovements, salesOrderStatus, purchaseOrderStatus, unavailableServices);
     }
 
-    // 탭마다 기준 날짜가 달라서(요청일, 승인일) 날짜만 바깥에서 받음
-    private DashboardTodosResponse.SalesOrderTodo toTodo(SalesOrder order, LocalDate date,
-                                                         Map<String, String> branchNames) {
-        List<SalesOrderLine> lines = order.getLines();
-        // 한 줄에 맞추려고 첫 품목만 이름으로 보여주고 나머지는 건수로 줄임
-        String firstName = lines.get(0).getNameSnapshot();
-        String summary = lines.size() > 1
-                ? firstName + " 외 " + (lines.size() - 1) + "건"
-                : firstName;
-        // 조회에 실패했거나 건너뛴 코드는 맵에 없어 null이 됨
-        return new DashboardTodosResponse.SalesOrderTodo(
-                order.getSoNumber(), order.getToWarehouseCode(),
-                branchNames.get(order.getToWarehouseCode()), summary, date);
+    private List<DashboardTodosResponse.SalesOrderTodo> toTodos(
+            List<DashboardTodoQueryService.PendingOrder> orders, Map<String, String> branchNames) {
+        if (orders == null) {
+            return null;
+        }
+        return orders.stream()
+                .map(order -> new DashboardTodosResponse.SalesOrderTodo(
+                        order.soNumber(), order.branchCode(), branchNames.get(order.branchCode()),
+                        order.summary(), order.date()))
+                .toList();
     }
 
     // 한 서비스가 죽어도 대시보드 전체가 막히지 않도록 실패를 null과 이름으로 바꿈
