@@ -6,17 +6,13 @@ import com.allright.serversales.dashboard.client.ProcurementStatusClient;
 import com.allright.serversales.dashboard.client.ProcurementSummaryClient;
 import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
 import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
-import com.github.benmanes.caffeine.cache.AsyncCache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;
 
-import java.time.Duration;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,10 +33,10 @@ public class DashboardExternalAggregates {
     private final InventoryMovementClient inventoryMovementClient;
     private final ProcurementStatusClient procurementStatusClient;
 
-    private final AsyncCache<Boolean, DashboardSummaryResponse.Inventory> inventorySummary;
-    private final AsyncCache<String, DashboardSummaryResponse.Procurement> procurementSummary;
-    private final AsyncCache<Period, List<DashboardChartsResponse.DailyMovement>> inventoryChart;
-    private final AsyncCache<ProcurementPeriod, Map<String, Long>> procurementChart;
+    private final DashboardAggregateCache<Boolean, DashboardSummaryResponse.Inventory> inventorySummary;
+    private final DashboardAggregateCache<String, DashboardSummaryResponse.Procurement> procurementSummary;
+    private final DashboardAggregateCache<Period, List<DashboardChartsResponse.DailyMovement>> inventoryChart;
+    private final DashboardAggregateCache<ProcurementPeriod, Map<String, Long>> procurementChart;
 
     @Autowired
     public DashboardExternalAggregates(DashboardCalls calls, InventorySummaryClient inventorySummaryClient,
@@ -59,10 +55,10 @@ public class DashboardExternalAggregates {
         this.procurementSummaryClient = procurementSummaryClient;
         this.inventoryMovementClient = inventoryMovementClient;
         this.procurementStatusClient = procurementStatusClient;
-        this.inventorySummary = cache(ticker);
-        this.procurementSummary = cache(ticker);
-        this.inventoryChart = cache(ticker);
-        this.procurementChart = cache(ticker);
+        this.inventorySummary = new DashboardAggregateCache<>(ticker);
+        this.procurementSummary = new DashboardAggregateCache<>(ticker);
+        this.inventoryChart = new DashboardAggregateCache<>(ticker);
+        this.procurementChart = new DashboardAggregateCache<>(ticker);
     }
 
     public CompletableFuture<DashboardSummaryResponse.Inventory> inventorySummary() {
@@ -75,28 +71,14 @@ public class DashboardExternalAggregates {
 
     public CompletableFuture<List<DashboardChartsResponse.DailyMovement>> inventoryChart(LocalDate from, LocalDate to) {
         var period = new Period(from, to);
-        return cached(inventoryChart, period, "inventory", () -> queryMovements(period));
+        Supplier<List<DashboardChartsResponse.DailyMovement>> query =
+                () -> inventoryMovementClient.getDailyMovements(from, to);
+        return cached(inventoryChart, period, "inventory", () -> calls.queryChart(List.of(query)).getFirst());
     }
 
     public CompletableFuture<Map<String, Long>> procurementChart(String role, LocalDate from, LocalDate to) {
         var key = new ProcurementPeriod(role, new Period(from, to));
         return cached(procurementChart, key, "procurement", () -> queryPurchaseOrderCounts(key));
-    }
-
-    private List<DashboardChartsResponse.DailyMovement> queryMovements(Period period) {
-        List<LocalDate> dates = period.from().datesUntil(period.to().plusDays(1)).toList();
-        List<Supplier<Long>> queries = new ArrayList<>(dates.size() * 2);
-        for (LocalDate date : dates) {
-            queries.add(() -> inventoryMovementClient.countInbound(date));
-            queries.add(() -> inventoryMovementClient.countOutbound(date));
-        }
-
-        List<Long> counts = calls.queryChart(queries);
-        List<DashboardChartsResponse.DailyMovement> result = new ArrayList<>(dates.size());
-        for (int i = 0; i < dates.size(); i++) {
-            result.add(new DashboardChartsResponse.DailyMovement(dates.get(i), counts.get(i * 2), counts.get(i * 2 + 1)));
-        }
-        return List.copyOf(result);
     }
 
     private Map<String, Long> queryPurchaseOrderCounts(ProcurementPeriod key) {
@@ -113,8 +95,9 @@ public class DashboardExternalAggregates {
         return Collections.unmodifiableMap(result);
     }
 
-    private <K, V> CompletableFuture<V> cached(AsyncCache<K, V> cache, K key, String service, Supplier<V> query) {
-        var result = cache.get(key, (ignored, executor) -> calls.submit(() -> {
+    private <K, V> CompletableFuture<V> cached(
+            DashboardAggregateCache<K, V> cache, K key, String service, Supplier<V> query) {
+        return cache.get(key, () -> calls.submit(() -> {
             try {
                 return query.get();
             } catch (RestClientException e) {
@@ -122,20 +105,6 @@ public class DashboardExternalAggregates {
                 return null;
             }
         }));
-        return result.whenComplete((value, failure) -> {
-            // 실패를 응답한 직후 들어오는 재시도도 바로 외부 서비스를 조회할 수 있어야 함
-            if (value == null) {
-                cache.asMap().remove(key, result);
-            }
-        });
-    }
-
-    private static <K, V> AsyncCache<K, V> cache(Ticker ticker) {
-        return Caffeine.newBuilder()
-                .maximumSize(128)
-                .expireAfterWrite(Duration.ofMinutes(1))
-                .ticker(ticker)
-                .buildAsync();
     }
 
     private record Period(LocalDate from, LocalDate to) {

@@ -183,7 +183,7 @@ public class DashboardService {
         if (!tenancy.isHq()) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
-        // 하루마다 Inventory를 두 번 호출하므로 호출 수가 무한히 늘지 않게 최대 30일로 제한함
+        // Inventory 일별 집계 API와 같은 기간 한도를 사용함
         if (days < MIN_CHART_DAYS || days > MAX_CHART_DAYS) {
             throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
                     List.of(new ErrorResponse.FieldViolation("days", "1 이상 30 이하여야 합니다.")));
