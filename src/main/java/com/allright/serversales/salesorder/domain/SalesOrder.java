@@ -56,7 +56,7 @@ public class SalesOrder {
     @Column(nullable = false, length = 100)
     private String idempotencyKey;
 
-    @Column(nullable = false, length = 64)
+    @Column(nullable = false, length = 67)
     private String requestHash;
 
     // 저장 시 version이 달라졌으면 JPA가 예외를 던짐. 동시 승인에서 나중에 저장하는 쪽이 실패함

@@ -225,9 +225,9 @@ class SalesOrderServiceTest {
         SalesOrderCreateRequest request = request("OIL-FLT-001", 2);
         SalesOrder previous = SalesOrder.request(
                 "SO-2026-0007", "WH-HQ-001", "WH-BR-001",
-                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE, EMPLOYEE_NUMBER, "테스트", "key-5", request.sha256());
+                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE, EMPLOYEE_NUMBER, "테스트", "key-5", request.fingerprint());
         previous.addLine("OIL-FLT-001", "오일필터", 3200L, 2);
-        when(salesOrderRepository.findByIdempotencyKey("key-5")).thenReturn(Optional.of(previous));
+        when(salesOrderRepository.findByToWarehouseCodeAndIdempotencyKey("WH-BR-001", "key-5")).thenReturn(Optional.of(previous));
 
         SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-5", request);
 
@@ -242,8 +242,8 @@ class SalesOrderServiceTest {
         SalesOrder previous = SalesOrder.request(
                 "SO-2026-0007", "WH-HQ-001", "WH-BR-001",
                 LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE, EMPLOYEE_NUMBER, "테스트", "key-6",
-                request("OIL-FLT-001", 2).sha256());
-        when(salesOrderRepository.findByIdempotencyKey("key-6")).thenReturn(Optional.of(previous));
+                request("OIL-FLT-001", 2).fingerprint());
+        when(salesOrderRepository.findByToWarehouseCodeAndIdempotencyKey("WH-BR-001", "key-6")).thenReturn(Optional.of(previous));
 
         assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-6",
                 request("OIL-FLT-001", 5)))
@@ -464,21 +464,6 @@ class SalesOrderServiceTest {
         assertThat(response.priority()).isEqualTo("URGENT");
         assertThat(response.desiredDate()).isEqualTo(DESIRED_DATE);
         assertThat(response.requestedBy()).isEqualTo(EMPLOYEE_NUMBER);
-    }
-
-    @Test
-    @DisplayName("같은 키로 만들어진 발주가 다른 지점의 것이면 이전 결과를 돌려주지 않고 409로 거절한다")
-    void create_sameKeyOtherBranch_conflict() {
-        SalesOrderCreateRequest request = request("OIL-FLT-001", 2);
-        SalesOrder previous = SalesOrder.request("SO-2026-0007", "WH-HQ-001", "WH-BR-002",
-                LocalDate.of(2026, 12, 8), SalesOrderPriority.NORMAL, DESIRED_DATE, "BR009",
-                "테스트", "key-17", request.sha256());
-        when(salesOrderRepository.findByIdempotencyKey("key-17")).thenReturn(Optional.of(previous));
-
-        assertThatThrownBy(() -> salesOrderService.create(BRANCH, EMPLOYEE_NUMBER, "key-17", request))
-                .isInstanceOfSatisfying(BusinessException.class, e ->
-                        assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED));
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
     }
 
     private SalesOrderSearchCondition condition(String branchCode, LocalDate from, LocalDate to) {

@@ -23,8 +23,10 @@ import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.repository.SalesOrderSpecifications;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
 import org.slf4j.MDC;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -44,6 +46,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -55,6 +58,7 @@ import java.util.stream.Collectors;
 public class SalesOrderService {
 
     private static final int MAX_AVAILABILITY_SKUS = 50;
+    private static final String BRANCH_IDEMPOTENCY_CONSTRAINT = "uk_sales_orders_branch_idempotency";
 
     private final SalesOrderRepository salesOrderRepository;
     private final ItemClient itemClient;
@@ -65,7 +69,7 @@ public class SalesOrderService {
     private final Clock clock;
     private final ApplicationEventPublisher eventPublisher;
 
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SalesOrderResponse create(Tenancy tenancy,
                                      String employeeNumber,
                                      String idempotencyKey,
@@ -75,16 +79,12 @@ public class SalesOrderService {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
-        // 이미 사용된 IdempotencyKey인지 검사
-        Optional<SalesOrder> previous = salesOrderRepository.findByIdempotencyKey(idempotencyKey);
+        String branchCode = tenancy.code();
+        String fingerprint = request.fingerprint();
+        Optional<SalesOrder> previous =
+                salesOrderRepository.findByToWarehouseCodeAndIdempotencyKey(branchCode, idempotencyKey);
         if (previous.isPresent()) {
-            SalesOrder found = previous.get();
-            // 다른 지점의 주문이면 이전 결과를 돌려주지 않음
-            if (!tenancy.canAccess(found.getToWarehouseCode())
-                    || !found.hasSameRequest(request.sha256())) {
-                throw new BusinessException(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED);
-            }
-            return toResponse(found);
+            return replayCreation(previous.get(), request, fingerprint);
         }
 
         // 도착 희망일은 오늘부터 60일 후까지만 가능
@@ -138,7 +138,7 @@ public class SalesOrderService {
                 employeeNumber,
                 request.note(),
                 idempotencyKey,
-                request.sha256()
+                fingerprint
         );
 
         for (int i = 0; i < lines.size(); i++) {
@@ -146,7 +146,36 @@ public class SalesOrderService {
             order.addLine(item.sku(), item.name(), item.unit(), item.unitPrice(), lines.get(i).quantity());
         }
 
-        return toResponse(salesOrderRepository.save(order));
+        try {
+            return toResponse(salesOrderRepository.save(order));
+        } catch (DataIntegrityViolationException e) {
+            if (!isBranchIdempotencyConflict(e)) {
+                throw e;
+            }
+            // 저장 트랜잭션이 롤백된 뒤 먼저 커밋된 발주를 다시 조회함
+            SalesOrder existing = salesOrderRepository.findByToWarehouseCodeAndIdempotencyKey(branchCode, idempotencyKey)
+                    .orElseThrow(() -> e);
+            return replayCreation(existing, request, fingerprint);
+        }
+    }
+
+    private SalesOrderResponse replayCreation(SalesOrder existing, SalesOrderCreateRequest request, String fingerprint) {
+        // 이전 문자열 형식은 메모 미입력과 문자열 "null"을 같은 값으로 표현함
+        if (existing.hasSameRequest(fingerprint)
+                || (Objects.equals(existing.getNote(), request.note())
+                && existing.hasSameRequest(request.legacyFingerprint()))) {
+            return toResponse(existing);
+        }
+        throw new BusinessException(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED);
+    }
+
+    private boolean isBranchIdempotencyConflict(DataIntegrityViolationException exception) {
+        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ConstraintViolationException violation) {
+                return BRANCH_IDEMPOTENCY_CONSTRAINT.equals(violation.getConstraintName());
+            }
+        }
+        return false;
     }
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)

@@ -11,6 +11,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.StringJoiner;
 
 @Schema(description = "발주 요청 작성 요청")
 public record SalesOrderCreateRequest(
@@ -31,11 +32,40 @@ public record SalesOrderCreateRequest(
         @NotEmpty List<@NotNull @Valid Line> lines
         ) {
 
-    public String sha256() {
+    public String fingerprint() {
+        StringBuilder payload = new StringBuilder();
+        appendField(payload, note);
+        appendField(payload, desiredDate.toString());
+        appendField(payload, priority == null ? null : priority.name());
+        for (Line line : lines) {
+            appendField(payload, line.sku());
+            appendField(payload, Integer.toString(line.quantity()));
+        }
+        return "v2:" + sha256(payload.toString());
+    }
+
+    // 이전 형식으로 저장된 요청과 비교할 때만 기존 레코드 문자열 형식을 재현함
+    public String legacyFingerprint() {
+        StringJoiner legacyLines = new StringJoiner(", ", "[", "]");
+        for (Line line : lines) {
+            legacyLines.add("Line[sku=" + line.sku() + ", quantity=" + line.quantity() + "]");
+        }
+        return sha256("SalesOrderCreateRequest[note=" + note + ", desiredDate=" + desiredDate
+                + ", priority=" + priority + ", lines=" + legacyLines + "]");
+    }
+
+    private static void appendField(StringBuilder payload, String value) {
+        if (value == null) {
+            payload.append("-1:");
+            return;
+        }
+        payload.append(value.length()).append(':').append(value);
+    }
+
+    private static String sha256(String payload) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hashed = digest.digest(toString().getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hashed);
+            return HexFormat.of().formatHex(digest.digest(payload.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
