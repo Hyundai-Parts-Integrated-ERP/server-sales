@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +45,21 @@ class SalesOrderRepositoryTest {
                 "BR003", null, "kpi-test-" + number, "hash");
         ReflectionTestUtils.setField(order, "status", status);
         salesOrderRepository.save(order);
+    }
+
+    @Test
+    @DisplayName("서로 다른 지점은 같은 발주 요청 키를 사용할 수 있다")
+    void save_sameIdempotencyKeyInDifferentBranches_allowed() {
+        String key = "test-shared-branch-key";
+        SalesOrder first = SalesOrder.request("SO-TEST-KEY-A", "WH-HQ-001", BRANCH_A,
+                TODAY, SalesOrderPriority.NORMAL, TODAY, "BR001", null, key, "hash");
+        SalesOrder second = SalesOrder.request("SO-TEST-KEY-B", "WH-HQ-001", BRANCH_B,
+                TODAY, SalesOrderPriority.NORMAL, TODAY, "BR002", null, key, "hash");
+
+        salesOrderRepository.saveAndFlush(first);
+        salesOrderRepository.saveAndFlush(second);
+
+        assertThat(first.getId()).isNotEqualTo(second.getId());
     }
 
     @Test
@@ -191,6 +207,46 @@ class SalesOrderRepositoryTest {
                 .isEqualTo(new SalesOrderReceivedSummary(2, 25000));
         assertThat(salesOrderRepository.sumReceived("WH-TEST-NONE", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 8)))
                 .isEqualTo(new SalesOrderReceivedSummary(0, 0));
+    }
+
+    @Test
+    @DisplayName("부분 입고는 실제 수령량만 합산하고 발주당 한 건, 전량 미수령은 제외한다")
+    void sumReceived_partialAndZeroReceipts() {
+        SalesOrder partial = newReceiptOrder("SO-TEST-PARTIAL");
+        partial.addLine("OIL-FLT-001", "오일 필터", 3200L, 3);
+        partial.addLine("AIR-FLT-002", "에어 필터", 1500L, 2);
+        partial.addLine("BOLT-001", "볼트", 300L, 10);
+        partial.receive("BR003", BRANCH_A, TODAY, Map.of(1, 2, 2, 1, 3, 0), null, null);
+        salesOrderRepository.save(partial);
+
+        SalesOrder missed = newReceiptOrder("SO-TEST-MISSED");
+        missed.addLine("OIL-FLT-001", "오일 필터", 3200L, 3);
+        missed.receive("BR003", BRANCH_A, TODAY, Map.of(1, 0), null, null);
+        salesOrderRepository.save(missed);
+
+        assertThat(salesOrderRepository.sumReceived(BRANCH_A, TODAY, TODAY))
+                .isEqualTo(new SalesOrderReceivedSummary(1, 7900));
+    }
+
+    @Test
+    @DisplayName("수령량 기록 이전 입고 완료 발주는 기존 발주 수량으로 집계한다")
+    void sumReceived_legacyReceiptsUseOrderedQuantity() {
+        SalesOrder legacy = newReceiptOrder("SO-TEST-LEGACY");
+        legacy.addLine("OIL-FLT-001", "오일 필터", 3200L, 3);
+        legacy.receive(TODAY);
+        ReflectionTestUtils.setField(legacy.getLines().getFirst(), "receivedQuantity", null);
+        salesOrderRepository.save(legacy);
+
+        assertThat(salesOrderRepository.sumReceived(BRANCH_A, TODAY, TODAY))
+                .isEqualTo(new SalesOrderReceivedSummary(1, 9600));
+    }
+
+    private SalesOrder newReceiptOrder(String soNumber) {
+        SalesOrder order = SalesOrder.request(soNumber, "WH-HQ-001", BRANCH_A,
+                TODAY.minusDays(7), SalesOrderPriority.NORMAL, TODAY,
+                "BR003", null, "key-" + soNumber, "hash");
+        order.approve("HQ001", TODAY.minusDays(6));
+        return order;
     }
 
     @Test

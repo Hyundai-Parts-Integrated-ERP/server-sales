@@ -44,9 +44,11 @@ public interface SalesOrderControllerDocs {
             - 긴급도(`priority`)는 `NORMAL`, `URGENT` 중 하나이고 생략하면 `NORMAL`로 저장됨
             - 요청자(`requestedBy`)는 본문이 아니라 `X-Employee-Number` 헤더 값으로 저장됨
             - 라인의 품목명과 단가는 작성 시점에 Item 서비스에서 조회한 값으로 저장되고, 총액은 단가 × 수량의 합임
+            - 서로 다른 SKU는 최대 50개이고, 각 라인의 수량은 1 이상 1,000,000 이하임
             - 비활성 부품은 발주할 수 없음
-            - 같은 `Idempotency-Key`와 같은 본문으로 다시 요청하면 새로 만들지 않고 이전 결과를 같은 형식으로 돌려줌
-            - 같은 `Idempotency-Key`에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
+            - `Idempotency-Key`는 지점별로 적용되며, 같은 지점에서 같은 키와 본문으로 다시 요청하면 기존 발주를 반환함
+            - 요청 메모, 도착 희망일, 긴급도와 입력 순서대로 나열한 각 줄의 SKU·수량을 비교함
+            - 같은 지점에서 같은 키에 다른 본문을 보내면 409 `IDEMPOTENCY_KEY_REUSED`임
             """)
     @ApiResponses({
             @ApiResponse(
@@ -59,7 +61,7 @@ public interface SalesOrderControllerDocs {
             @ApiResponse(
                     responseCode = "400",
                     description = """
-                            - `VALIDATION_ERROR`: 본문 검증에 실패한 경우 (라인이 비었거나, SKU 형식이 다르거나, 수량이 1 미만이거나, 도착 희망일이 없는 경우)
+                            - `VALIDATION_ERROR`: 본문 검증에 실패한 경우 (라인이 비었거나, SKU 형식이 다르거나, 고유 SKU가 50개를 넘거나, 줄 수량이 허용 범위를 벗어나거나, 도착 희망일이 없는 경우)
                             - `VALIDATION_ERROR`: 도착 희망일이 오늘 이전이거나 60일 후보다 늦은 경우
                             - `VALIDATION_ERROR`: `Idempotency-Key` 또는 `X-Employee-Number`가 없거나 빈 값인 경우. `Idempotency-Key`는 100자, `X-Employee-Number`는 30자를 넘어도 해당함
                             """,
@@ -149,8 +151,7 @@ public interface SalesOrderControllerDocs {
             @ApiResponse(
                     responseCode = "409",
                     description = """
-                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 다른 본문이 들어온 경우
-                            - `IDEMPOTENCY_KEY_REUSED`: 같은 `Idempotency-Key`로 만들어진 발주가 다른 지점의 것인 경우. 이전 결과는 돌려주지 않음
+                            - `IDEMPOTENCY_KEY_REUSED`: 같은 지점에서 같은 `Idempotency-Key`로 다른 본문이 들어온 경우
                             """,
                     content = @Content(
                             mediaType = JSON,
@@ -190,7 +191,7 @@ public interface SalesOrderControllerDocs {
             @NotBlank @Size(max = 30)
             String employeeNumber,
 
-            @Parameter(description = "중복 요청 방지용 키. 필수이고 100자 이하임. 같은 키와 같은 본문이면 이전 결과를 돌려줌",
+            @Parameter(description = "지점별 중복 요청 방지용 키. 필수이고 100자 이하임. 같은 지점에서 같은 키와 본문이면 기존 발주를 반환함",
                     example = "7c1d2c1e-5b8a-4f0e-9a3d-2f6b1c9e4d10")
             @NotBlank @Size(max = 100)
             String idempotencyKey,
@@ -311,7 +312,9 @@ public interface SalesOrderControllerDocs {
             - `warehouseCode`를 생략하면 SO에 저장된 출고 창고(요청 지점의 담당 창고) 기준임
             - `warehouseCode`를 보내면 그 창고 기준으로 조회함
             - 재고는 Inventory에서 가져오고, 가용 재고(`availableQuantity`)는 현재고에서 예약 재고를 뺀 값임
-            - 부족 수량(`shortageQuantity`)은 요청 수량에서 가용 재고를 뺀 값이고 0보다 작으면 0임
+            - 같은 SKU의 가용 재고는 발주 줄 번호 순으로 적용하며, 각 줄에서 충당하지 못한 요청 수량을 `shortageQuantity`로 반환함
+            - 가용 재고가 음수이면 충당 가능한 수량은 0개로 계산함
+            - 같은 SKU의 여러 줄을 화면에서 합칠 때는 `requestedQuantity`와 `shortageQuantity`를 각각 합산하고 `availableQuantity`는 한 번만 표시함
             - 조회 시점(`asOf`)의 값일 뿐이라 승인할 때 가용 재고를 다시 검증함
             - SO 상태는 검사하지 않음
             """)
@@ -426,7 +429,9 @@ public interface SalesOrderControllerDocs {
             - 출고 창고는 SO에 저장된 지점 담당 창고이고, 라인의 요청 수량 전체를 예약함
             - 출고 창고의 가용 재고(현재고 - 예약 재고)가 부족하면 409 `INSUFFICIENT_STOCK`이며 `errors`에 부족한 `SKU@창고코드`가 담김. 이때 상태는 `REQUESTED`로 유지되고 예약도 반영되지 않음
             - 승인하면 상태가 `APPROVED`가 되고 승인자(`approvedBy`)는 `X-Employee-Number`, 승인일(`approvedAt`)은 Asia/Seoul 오늘 날짜로 저장됨
-            - 예약은 SO 번호로 정한 키로 요청하므로 같은 SO를 다시 요청해도 재고는 한 번만 예약됨
+            - 예약은 SO 번호로 정한 명령 ID로 조회함. 이미 반영된 예약은 다시 요청하지 않고 승인을 완료함
+            - 예약 재전송은 최초 요청자의 사번을 사용하고, 발주의 승인자는 승인을 완료한 담당자로 기록함
+            - 승인 진행 중에는 취소와 거절이 409 `STOCK_COMMAND_BUSY`로 제한됨. 예약 결과가 불확실하면 본사에서 승인 요청을 다시 보내야 함
             - 승인이 저장된 뒤 도착 지점의 `BRANCH_MANAGER`, `BRANCH_STAFF`에게 `SO_SHIPPED` 알림을 보냄. 알림 실패는 승인 결과에 영향 없음
             - 본문은 없음
             """)
@@ -643,7 +648,10 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "409",
-                    description = "- `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우",
+                    description = """
+                            - `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 상태가 아닌 경우
+                            - `STOCK_COMMAND_BUSY`: 승인 예약을 처리 중이거나 결과를 확인해야 하는 경우
+                            """,
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -671,7 +679,8 @@ public interface SalesOrderControllerDocs {
     @Operation(summary = "발주 요청 취소",
             description = """
             발주 요청(SO)을 취소함
-            - 지점(`BRANCH`)은 본인이 작성한(`requestedBy`가 `X-Employee-Number`와 같은) 자기 지점의 `REQUESTED` SO만 취소 가능함. 사유는 선택임
+            - 지점장(`BRANCH_MANAGER`)은 자기 지점의 모든 `REQUESTED` SO를 취소할 수 있음
+            - 그 외 지점 사용자는 자기 지점에서 본인이 작성한 `REQUESTED` SO만 취소할 수 있음. 지점의 취소 사유는 선택임
             - 본사(`HQ`)는 `REQUESTED`와 `APPROVED` SO를 취소 가능함. 사유(`reason`)가 필수이고 비어 있으면 400 `VALIDATION_ERROR`임
             - 취소하면 상태가 `CANCELED`가 되고 사유가 `cancelReason`으로 저장됨. 지점은 상세 조회에서 사유를 확인함
             - `APPROVED` SO를 취소하면 Inventory에 예약 해제를 요청한 뒤 `CANCELED`로 바꿈. 해제가 실패하면 상태는 `APPROVED`로 유지됨
@@ -720,7 +729,7 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "403",
-                    description = "- `FORBIDDEN`: 지점이 다른 사람이 작성한 SO를 취소하는 경우, 지점이 `APPROVED` SO를 취소하는 경우",
+                    description = "- `FORBIDDEN`: 지점장이 아닌 지점 사용자가 다른 사람이 작성한 SO를 취소하는 경우, 지점이 `APPROVED` SO를 취소하는 경우",
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -748,7 +757,10 @@ public interface SalesOrderControllerDocs {
 
             @ApiResponse(
                     responseCode = "409",
-                    description = "- `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 또는 `APPROVED` 상태가 아닌 경우",
+                    description = """
+                            - `INVALID_STATUS_TRANSITION`: SO가 `REQUESTED` 또는 `APPROVED` 상태가 아닌 경우
+                            - `STOCK_COMMAND_BUSY`: 승인 예약을 처리 중이거나 도착 입고가 시작된 SO를 취소하려는 경우
+                            """,
                     content = @Content(
                             mediaType = JSON,
                             schema = @Schema(implementation = ErrorResponse.class),
@@ -781,10 +793,13 @@ public interface SalesOrderControllerDocs {
             @Parameter(description = "소속 코드. 지점이면 자기 지점 창고 코드. Gateway가 채움", example = "WH-BR-001")
             String tenancyCode,
 
-            @Parameter(description = "취소하는 사람의 사원번호. 필수이고 30자 이하임. 지점은 SO의 작성자(`requestedBy`)와 같아야 함. APPROVED 취소 시 예약 해제의 요청자로 전달됨. Gateway가 채움",
+            @Parameter(description = "취소하는 사람의 사원번호. 필수이고 30자 이하임. APPROVED 취소 시 예약 해제의 요청자로 전달됨. Gateway가 채움",
                     example = "BR003")
             @NotBlank @Size(max = 30)
             String employeeNumber,
+
+            @Parameter(description = "사용자 역할. Gateway가 채움", example = "BRANCH_MANAGER")
+            String role,
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber,
@@ -797,12 +812,16 @@ public interface SalesOrderControllerDocs {
             지점이 승인된 발주 요청(SO)의 도착을 확인하고 라인별 도착 수량만큼 재고를 옮김
             - 요청한 지점(`BRANCH`)만 가능하고 본사(`HQ`)는 403 `FORBIDDEN`임
             - `APPROVED` SO만 가능함. 이미 `RECEIVED`이면 409 `ALREADY_RECEIVED`, 그 외 상태는 409 `INVALID_STATUS_TRANSITION`. 다른 지점의 SO는 없는 것으로 보고 404를 응답함
+            - 첫 재고 명령 전 입고 내용을 저장하며, 이후에는 본사에서 발주를 취소할 수 없음
+            - 재고 반영에 실패한 경우 같은 지점 내 다른 담당자도 동일한 입고 내용으로 재시도 가능함
+            - 재시도 시 재고 명령은 최초 담당자로 재전송하고, 발주의 입고 확인자는 처리를 완료한 담당자로 기록함
             - 본문을 생략하면 승인 수량 전량을 오늘 도착 창고로 받은 것으로 처리함
             - 본문을 보내면 승인된 모든 라인의 `receivedQuantity`(0~승인 수량)를 한 번씩 보내야 함
             - 승인 수량과 다른 라인이 하나라도 있으면 `discrepancyReasonCode`(`MISSING`, `DAMAGED`, `OTHER`)가 필수이고, `OTHER`면 `memo`도 필수임. 차이가 없으면 사유와 메모는 저장하지 않음
             - 모든 라인을 0으로 받아도 사유가 있으면 처리되며 지점 재고는 늘지 않고 예약만 풀림
+            - 부분 입고와 전량 미수령도 예약을 해제한 뒤 기존 발주를 `RECEIVED`로 종료함. 미수령분이 필요하면 새 발주를 작성해야 함
             - `receivingWarehouseCode`는 자기 지점 창고만 가능하고 생략하면 발주의 도착 창고임
-            - `receivedDate`는 승인일부터 오늘까지 가능하고 생략하면 오늘(Asia/Seoul)임
+            - `receivedDate`는 승인일부터 오늘까지 가능하고 생략하면 최초 요청일(Asia/Seoul)임
             - Inventory 처리 순서: 출고 창고에서 받은 수량만큼 현재고·예약 차감, 받지 못한 수량만큼 예약 해제, 수신 창고에 받은 수량만큼 증가. 모두 성공하면 `RECEIVED`로 바꿈
             - Inventory 요청은 SO 번호로 고정한 명령 ID를 쓰므로 실패 후 같은 본문으로 다시 보내도 재고가 한 번만 반영됨
             - 어느 요청이든 실패하면 상태는 `APPROVED`로 유지됨
@@ -896,7 +915,7 @@ public interface SalesOrderControllerDocs {
                             - `ALREADY_RECEIVED`: 같은 지점의 다른 사용자가 먼저 도착을 확인한 경우
                             - `INVALID_STATUS_TRANSITION`: SO가 `APPROVED`, `RECEIVED`가 아닌 경우
                             - `CONCURRENT_MODIFICATION`: 같은 SO를 다른 요청이 먼저 처리해 저장이 충돌한 경우. SO를 다시 조회한 뒤 재시도해야 함
-                            - `STOCK_COMMAND_BUSY`: 같은 SO의 재고 반영이 처리 중이거나 다른 수량으로 이미 들어가 있는 경우. 잠시 뒤 앞선 요청과 같은 본문으로 다시 보내야 함
+                            - `STOCK_COMMAND_BUSY`: 같은 SO의 재고 반영이 처리 중이거나 저장한 입고 내용과 다른 경우. 최초 요청과 동일한 내용으로 재시도해야 함
                             """,
                     content = @Content(
                             mediaType = JSON,

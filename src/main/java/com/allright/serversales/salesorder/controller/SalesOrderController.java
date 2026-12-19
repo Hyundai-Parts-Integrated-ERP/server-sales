@@ -97,10 +97,11 @@ public class SalesOrderController implements SalesOrderControllerDocs {
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
             @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
             @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @RequestHeader(value = AuthHeaders.ROLE, required = false) String role,
             @PathVariable String soNumber,
             @RequestBody SalesOrderCancelRequest request) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
-        return salesOrderService.cancel(tenancy, employeeNumber, soNumber, request);
+        return salesOrderService.cancel(tenancy, employeeNumber, role, soNumber, request);
     }
 
     @Override

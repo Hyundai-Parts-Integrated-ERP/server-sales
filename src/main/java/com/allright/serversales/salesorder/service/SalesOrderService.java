@@ -18,29 +18,37 @@ import com.allright.serversales.salesorder.domain.SalesOrderLine;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.*;
-import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
 import com.allright.serversales.salesorder.event.SalesOrderReceivedWithDiscrepancyEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.repository.SalesOrderSpecifications;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
 import org.slf4j.MDC;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -49,14 +57,19 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class SalesOrderService {
 
+    private static final int MAX_AVAILABILITY_SKUS = 50;
+    private static final String BRANCH_IDEMPOTENCY_CONSTRAINT = "uk_sales_orders_branch_idempotency";
+
     private final SalesOrderRepository salesOrderRepository;
     private final ItemClient itemClient;
     private final WarehouseClient warehouseClient;
     private final StockClient stockClient;
+    private final SalesOrderApprovalTransactions approvalTransactions;
+    private final SalesOrderReceiptAttemptService receiptAttemptService;
     private final Clock clock;
     private final ApplicationEventPublisher eventPublisher;
 
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SalesOrderResponse create(Tenancy tenancy,
                                      String employeeNumber,
                                      String idempotencyKey,
@@ -66,16 +79,12 @@ public class SalesOrderService {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
-        // 이미 사용된 IdempotencyKey인지 검사
-        Optional<SalesOrder> previous = salesOrderRepository.findByIdempotencyKey(idempotencyKey);
+        String branchCode = tenancy.code();
+        String fingerprint = request.fingerprint();
+        Optional<SalesOrder> previous =
+                salesOrderRepository.findByToWarehouseCodeAndIdempotencyKey(branchCode, idempotencyKey);
         if (previous.isPresent()) {
-            SalesOrder found = previous.get();
-            // 다른 지점의 주문이면 이전 결과를 돌려주지 않음
-            if (!tenancy.canAccess(found.getToWarehouseCode())
-                    || !found.hasSameRequest(request.sha256())) {
-                throw new BusinessException(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED);
-            }
-            return toResponse(found);
+            return replayCreation(previous.get(), request, fingerprint);
         }
 
         // 도착 희망일은 오늘부터 60일 후까지만 가능
@@ -87,14 +96,20 @@ public class SalesOrderService {
                             "도착 희망일은 오늘부터 60일 후까지 가능합니다.")));
         }
 
+        List<SalesOrderCreateRequest.Line> lines = request.lines();
+        List<String> skus = lines.stream().map(SalesOrderCreateRequest.Line::sku).distinct().toList();
+        if (skus.size() > MAX_AVAILABILITY_SKUS) {
+            throw new BusinessException(CommonErrorCode.VALIDATION_ERROR,
+                    List.of(new ErrorResponse.FieldViolation("lines",
+                            "서로 다른 SKU는 최대 50개까지 발주할 수 있습니다.")));
+        }
+
         // 지점의 담당 창고 조회
         String supplyWarehouseCode = warehouseClient.findSupplyWarehouseCode(tenancy.code())
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SUPPLY_WAREHOUSE_NOT_FOUND));
 
-        List<SalesOrderCreateRequest.Line> lines = request.lines();
         // 라인마다 호출하지 않고 한 번에 조회함
-        Map<String, ItemInfo> found = itemClient.lookup(
-                lines.stream().map(SalesOrderCreateRequest.Line::sku).toList());
+        Map<String, ItemInfo> found = itemClient.lookup(skus);
         List<ItemInfo> items = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
             ItemInfo item = found.get(lines.get(i).sku());
@@ -123,7 +138,7 @@ public class SalesOrderService {
                 employeeNumber,
                 request.note(),
                 idempotencyKey,
-                request.sha256()
+                fingerprint
         );
 
         for (int i = 0; i < lines.size(); i++) {
@@ -131,32 +146,58 @@ public class SalesOrderService {
             order.addLine(item.sku(), item.name(), item.unit(), item.unitPrice(), lines.get(i).quantity());
         }
 
-        return toResponse(salesOrderRepository.save(order));
+        try {
+            return toResponse(salesOrderRepository.save(order));
+        } catch (DataIntegrityViolationException e) {
+            if (!isBranchIdempotencyConflict(e)) {
+                throw e;
+            }
+            // 저장 트랜잭션이 롤백된 뒤 먼저 커밋된 발주를 다시 조회함
+            SalesOrder existing = salesOrderRepository.findByToWarehouseCodeAndIdempotencyKey(branchCode, idempotencyKey)
+                    .orElseThrow(() -> e);
+            return replayCreation(existing, request, fingerprint);
+        }
     }
 
-    @Transactional
+    private SalesOrderResponse replayCreation(SalesOrder existing, SalesOrderCreateRequest request, String fingerprint) {
+        // 이전 문자열 형식은 메모 미입력과 문자열 "null"을 같은 값으로 표현함
+        if (existing.hasSameRequest(fingerprint)
+                || (Objects.equals(existing.getNote(), request.note())
+                && existing.hasSameRequest(request.legacyFingerprint()))) {
+            return toResponse(existing);
+        }
+        throw new BusinessException(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED);
+    }
+
+    private boolean isBranchIdempotencyConflict(DataIntegrityViolationException exception) {
+        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ConstraintViolationException violation) {
+                return BRANCH_IDEMPOTENCY_CONSTRAINT.equals(violation.getConstraintName());
+            }
+        }
+        return false;
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SalesOrderResponse approve(Tenancy tenancy, String employeeNumber, String soNumber) {
-        // 승인은 본사 업무
         if (!tenancy.isHq()) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
-                .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
-
-        // 예약보다 먼저 검사해야 처리가 끝난 발주의 재고가 다시 잡히지 않음
-        if (!order.isRequested()) {
-            throw new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION);
+        var attempt = approvalTransactions.begin(soNumber, employeeNumber);
+        if (!stockClient.isReservationCommitted(soNumber)) {
+            try {
+                stockClient.reserve(attempt.order(), attempt.performedBy());
+            } catch (BusinessException e) {
+                if (attempt.first() && e.getErrorCode() == SalesOrderErrorCode.INSUFFICIENT_STOCK) {
+                    approvalTransactions.discardFirstAttempt(soNumber);
+                }
+                throw e;
+            }
         }
 
-        // 예약이 실패하면 예외가 나가므로 상태는 REQUESTED로 남음
-        stockClient.reserve(order, employeeNumber);
-        order.approve(employeeNumber, LocalDate.now(clock));
-
-        eventPublisher.publishEvent(new SalesOrderApprovedEvent(order.getSoNumber(), order.getToWarehouseCode(),
-                employeeNumber, currentTraceId()));
-
-        return toResponse(order);
+        return toResponse(approvalTransactions.complete(
+                soNumber, employeeNumber, LocalDate.now(clock), currentTraceId()));
     }
 
     @Transactional
@@ -166,7 +207,7 @@ public class SalesOrderService {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
 
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+        SalesOrder order = salesOrderRepository.findBySoNumberForUpdate(soNumber)
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
 
         // 이미 처리된 발주를 덮어쓰면 승인으로 예약된 재고가 풀리지 않은 채 REJECTED가 되므로 먼저 막음
@@ -181,6 +222,10 @@ public class SalesOrderService {
                             "사유가 OTHER이면 메모가 필요합니다.")));
         }
 
+        if (approvalTransactions.isPending(soNumber)) {
+            throw new BusinessException(SalesOrderErrorCode.STOCK_COMMAND_BUSY);
+        }
+
         // 승인과 달리 예약한 재고가 없어서 Inventory를 호출하지 않음
         order.reject(request.reasonCode(), request.memo());
 
@@ -188,16 +233,15 @@ public class SalesOrderService {
     }
 
     @Transactional
-    public SalesOrderResponse cancel(Tenancy tenancy, String employeeNumber, String soNumber,
+    public SalesOrderResponse cancel(Tenancy tenancy, String employeeNumber, String role, String soNumber,
                                      SalesOrderCancelRequest request) {
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+        SalesOrder order = salesOrderRepository.findBySoNumberForUpdate(soNumber)
                 // 지점은 자기 지점 발주만 볼 수 있으므로 범위 밖은 404 반환
                 .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
 
         if (tenancy.isBranch()) {
-            // 같은 지점이어도 남이 작성한 발주는 건드리지 못하게 함
-            if (!order.getRequestedBy().equals(employeeNumber)) {
+            if (!"BRANCH_MANAGER".equals(role) && !order.getRequestedBy().equals(employeeNumber)) {
                 throw new BusinessException(CommonErrorCode.FORBIDDEN);
             }
             // 승인된 발주는 예약된 재고를 풀어야 해서 본사만 취소 가능
@@ -218,8 +262,15 @@ public class SalesOrderService {
                             "본사가 취소할 때는 사유가 필요합니다.")));
         }
 
+        if (order.isRequested() && approvalTransactions.isPending(soNumber)) {
+            throw new BusinessException(SalesOrderErrorCode.STOCK_COMMAND_BUSY);
+        }
+
         // APPROVED만 예약한 재고가 있어 해제함. 해제가 실패하면 예외가 나가므로 상태는 APPROVED로 남음
         if (order.getStatus() == SalesOrderStatus.APPROVED) {
+            if (receiptAttemptService.exists(soNumber)) {
+                throw new BusinessException(SalesOrderErrorCode.STOCK_COMMAND_BUSY);
+            }
             stockClient.release(order, employeeNumber);
         }
         order.cancel(request.reason());
@@ -278,7 +329,8 @@ public class SalesOrderService {
                     new ErrorResponse.FieldViolation("receivingWarehouseCode", "자기 지점 창고만 지정할 수 있습니다.")));
         }
 
-        LocalDate receivedDate = request == null || request.receivedDate() == null ? today : request.receivedDate();
+        LocalDate requestedDate = request == null ? null : request.receivedDate();
+        LocalDate receivedDate = requestedDate == null ? today : requestedDate;
         // 승인 전에 도착할 수 없고 미래 날짜는 기간 집계를 어긋나게 함. 승인일이 없는 예전 발주는 상한만 검사
         if (receivedDate.isAfter(today)
                 || (order.getApprovedAt() != null && receivedDate.isBefore(order.getApprovedAt()))) {
@@ -299,19 +351,22 @@ public class SalesOrderService {
             }
         }
 
-        // Inventory가 모두 성공해야 발주를 닫음. 중간에 실패하면 APPROVED로 남고, 같은 본문으로 재시도하면 commandId로 한 번만 반영됨
+        String requestHash = receiptRequestHash(received, receivingWarehouse, requestedDate,
+                discrepancy ? reason : null, discrepancy ? memo : null);
+        var attempt = receiptAttemptService.begin(soNumber, requestHash, employeeNumber, receivedDate);
+
+        // 이미 반영한 Inventory 명령과 일치하도록 최초 담당자의 사번을 사용함
         if (!shipped.isEmpty()) {
-            stockClient.shipReserved(order, shipped, employeeNumber);
+            stockClient.shipReserved(order, shipped, attempt.performedBy());
         }
         if (!remaining.isEmpty()) {
-            stockClient.releaseRemaining(order, remaining, employeeNumber);
+            stockClient.releaseRemaining(order, remaining, attempt.performedBy());
         }
         if (!shipped.isEmpty()) {
-            stockClient.increase(order, receivingWarehouse, shipped, employeeNumber);
+            stockClient.increase(order, receivingWarehouse, shipped, attempt.performedBy());
         }
 
-        // 차이가 없으면 사유와 메모는 의미가 없어 저장하지 않음
-        order.receive(employeeNumber, receivingWarehouse, receivedDate, received,
+        order.receive(employeeNumber, receivingWarehouse, attempt.receivedDate(), received,
                 discrepancy ? reason : null, discrepancy ? memo : null);
 
         if (discrepancy) {
@@ -320,6 +375,19 @@ public class SalesOrderService {
         }
 
         return toResponse(order);
+    }
+
+    private String receiptRequestHash(Map<Integer, Integer> quantities, String warehouse,
+                                      LocalDate requestedDate, DiscrepancyReason reason, String memo) {
+        // 라인 순서와 무관하게 비교하고, 메모가 없는 경우와 문자열 "null"을 구별함
+        String payload = new TreeMap<>(quantities) + "|" + requestedDate + "|" + reason
+                + "|" + warehouse.length() + ":" + warehouse + "|" + (memo == null ? "" : memo);
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(payload.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // 승인된 모든 라인을 한 번씩 받아야 함. 일부만 보내면 받지 않은 라인의 예약이 처리되지 않음
@@ -371,30 +439,38 @@ public class SalesOrderService {
                 : warehouseCode;
 
         List<String> skus = order.getLines().stream()
-                .map(line -> line.getSku())
+                .map(SalesOrderLine::getSku)
+                .distinct()
                 .toList();
 
-        // 라인 순서를 유지하려고 응답은 SKU로 찾고, 라인 기준으로 응답을 만듦
-        Map<String, StockAvailability> stockBySku = stockClient.findAvailability(targetWarehouse, skus)
-                .stream()
-                .collect(Collectors.toMap(StockAvailability::sku, Function.identity()));
+        // 제한 도입 전에 저장한 발주도 조회할 수 있도록 Inventory 요청을 나눔
+        Map<String, StockAvailability> stockBySku = new HashMap<>();
+        for (int start = 0; start < skus.size(); start += MAX_AVAILABILITY_SKUS) {
+            int end = Math.min(start + MAX_AVAILABILITY_SKUS, skus.size());
+            for (StockAvailability stock : stockClient.findAvailability(targetWarehouse, skus.subList(start, end))) {
+                stockBySku.put(stock.sku(), stock);
+            }
+        }
 
-        List<SalesOrderAvailabilityResponse.Line> lines = order.getLines().stream()
-                .map(line -> {
-                    StockAvailability stock = stockBySku.get(line.getSku());
-                    // 재고를 모르는 라인을 0으로 보여주면 본사가 재고 없음으로 오해함
-                    if (stock == null) {
-                        throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
-                    }
+        Map<String, Integer> remainingBySku = new HashMap<>();
+        List<SalesOrderAvailabilityResponse.Line> lines = new ArrayList<>();
+        for (SalesOrderLine line : order.getLines()) {
+            String sku = line.getSku();
+            StockAvailability stock = stockBySku.get(sku);
+            // 재고를 모르는 라인을 0으로 보여주면 본사가 재고 없음으로 오해함
+            if (stock == null) {
+                throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+            }
 
-                    // 재고가 남아도 음수로 내려가지 않게 0에서 멈춤
-                    int shortage = Math.max(line.getQuantity() - stock.availableQuantity(), 0);
-                    return new SalesOrderAvailabilityResponse.Line(
-                            line.getLineNo(), line.getSku(), line.getQuantity(),
-                            stock.currentQuantity(), stock.reservedQuantity(),
-                            stock.availableQuantity(), shortage);
-                })
-                .toList();
+            int remaining = remainingBySku.getOrDefault(sku, Math.max(stock.availableQuantity(), 0));
+            int covered = Math.min(line.getQuantity(), remaining);
+            int shortage = line.getQuantity() - covered;
+            remainingBySku.put(sku, remaining - covered);
+
+            lines.add(new SalesOrderAvailabilityResponse.Line(
+                    line.getLineNo(), sku, line.getQuantity(), stock.currentQuantity(),
+                    stock.reservedQuantity(), stock.availableQuantity(), shortage));
+        }
 
         // 조회 시점 값임을 화면에 알리려고 서버 시계로 조회 시각을 남김
         return new SalesOrderAvailabilityResponse(targetWarehouse, OffsetDateTime.now(clock), lines);

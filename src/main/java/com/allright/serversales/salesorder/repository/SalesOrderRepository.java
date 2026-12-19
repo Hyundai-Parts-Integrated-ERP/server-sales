@@ -6,10 +6,13 @@ import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
 import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -23,9 +26,14 @@ public interface SalesOrderRepository
     @Query(value = "SELECT nextval('sales_order_no_seq')", nativeQuery = true)
     long nextNumberSequence();
 
-    Optional<SalesOrder> findByIdempotencyKey(String idempotencyKey);
+    @EntityGraph(attributePaths = "lines")
+    Optional<SalesOrder> findByToWarehouseCodeAndIdempotencyKey(String toWarehouseCode, String idempotencyKey);
 
     Optional<SalesOrder> findBySoNumber(String soNumber);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from SalesOrder o where o.soNumber = :soNumber")
+    Optional<SalesOrder> findBySoNumberForUpdate(@Param("soNumber") String soNumber);
 
     // 요청일이 같으면 나중에 만든 발주가 먼저 오도록 id로 한 번 더 정렬함
     List<SalesOrder> findTop7ByStatusOrderByRequestedAtDescIdDesc(SalesOrderStatus status);
@@ -52,15 +60,17 @@ public interface SalesOrderRepository
     SalesOrderKpiCount countKpi(@Param("toWarehouseCode") String toWarehouseCode,
                                 @Param("today") LocalDate today);
 
-    // 입고 건수가 없어도 합계가 null이 되지 않도록 coalesce로 0을 줌. 기간 양 끝 날짜를 포함함
+    // 수령량 기록 이전에 입고 완료된 라인은 기존 발주 수량으로 집계함
     @Query("""
                 select new com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary(
-                    count(o),
-                    coalesce(sum(o.totalAmount), 0L))
+                    count(distinct o.id),
+                    coalesce(sum(l.unitPriceSnapshot * coalesce(l.receivedQuantity, l.quantity)), 0L))
                 from SalesOrder o
+                join o.lines l
                 where o.status = com.allright.serversales.salesorder.domain.SalesOrderStatus.RECEIVED
                   and o.toWarehouseCode = :toWarehouseCode
                   and o.receivedAt between :from and :to
+                  and coalesce(l.receivedQuantity, l.quantity) > 0
             """)
     SalesOrderReceivedSummary sumReceived(@Param("toWarehouseCode") String toWarehouseCode,
                                           @Param("from") LocalDate from,

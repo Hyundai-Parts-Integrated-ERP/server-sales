@@ -29,6 +29,7 @@ public interface DashboardControllerDocs {
             - 본사(`HQ`)만 조회 가능하고 지점(`BRANCH`)은 403 `FORBIDDEN`임
             - `inventory`는 Inventory의 전체 창고 기준 재고 KPI, `procurement`는 Procurement의 구매 KPI, `sales`는 Sales의 전체 지점 발주 KPI임
             - `procurement.inTransitCount`는 확정되고 아직 입고되지 않은 구매 주문 수, `delayedCount`는 그중 도착 예정일이 지난 수임
+            - Inventory와 Procurement는 동시에 조회하고 성공한 외부 집계만 최대 1분 재사용함
             - `sales.requestedCount`는 `REQUESTED` 발주 수, `approvedCount`는 `APPROVED` 발주 수이며 기간 제한 없이 집계함
             - Inventory나 Procurement 호출이 실패하면 해당 필드만 `null`이고 `unavailableServices`에 `inventory`, `procurement`를 넣어 200으로 응답함
             - 두 서비스가 모두 실패해도 `sales`는 Sales 자체 데이터라 200으로 응답함
@@ -268,7 +269,9 @@ public interface DashboardControllerDocs {
             - `from`, `to`는 도착 확인일 기준 기간이며 양 끝 날짜를 포함함. 생략하면 이번 달 1일부터 오늘까지임
             - `lowStockSkuCount`, `outOfStockSkuCount`는 Inventory에서 가져온 자기 지점 창고의 현재 재고 부족, 품절 SKU 수임
             - `awaitingReceiptCount`는 도착 확인을 기다리는 `APPROVED` 발주 수이며 기간과 무관한 현재 값임
-            - `receivedOrderCount`는 기간 안에 도착 확인한 `RECEIVED` 발주 수이고, `receivedSupplyAmount`는 그 발주들의 공급가액 합계(원)임. 도착 확인일이 기록되기 전에 입고된 발주는 포함되지 않음
+            - `receivedOrderCount`는 기간 안에 한 개 이상 실제 수령한 `RECEIVED` 발주 수임. 부분 입고도 발주당 한 건이며 전량 미수령 발주는 제외함
+            - `receivedSupplyAmount`는 발주 줄별 단가 스냅샷에 실제 수령량을 곱한 값의 합계(원)임
+            - 도착 확인일이 없는 발주는 제외하며, 수령량 기록 도입 전에 완료한 발주는 기존 발주 수량으로 집계함
             - Inventory 호출이 실패하면 `lowStockSkuCount`, `outOfStockSkuCount`만 `null`이고 `unavailableServices`에 `inventory`를 넣어 200으로 응답함
             """)
     @ApiResponses({
@@ -369,6 +372,7 @@ public interface DashboardControllerDocs {
             - `dailyMovements`는 Inventory의 입고(`INBOUND`), 출고(`OUTBOUND`) 이력 건수를 날짜별로 센 값임. 수량 합계가 아니라 이력 건수임
             - `salesOrderStatus`는 요청일이 기간 안인 발주를 상태별로 센 값이며 건수가 없는 상태도 0으로 담음
             - `purchaseOrderStatus`는 작성일이 기간 안인 구매 주문을 상태별로 센 값임
+            - 외부 차트 집계는 동시 호출 수를 제한하며 서비스별로 최대 10초 기다림. 성공한 집계만 최대 1분 재사용함
             - Inventory나 Procurement 호출이 실패하면 해당 필드만 `null`이고 `unavailableServices`에 `inventory`, `procurement`를 넣어 200으로 응답함. 일부 날짜나 상태만 담지 않음
             - `X-User-Role`은 Procurement 호출에 그대로 전달함
             """)

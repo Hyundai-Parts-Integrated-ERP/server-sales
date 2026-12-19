@@ -10,11 +10,16 @@ import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import com.allright.serversales.salesorder.service.SalesOrderApprovalTransactions;
+import com.allright.serversales.salesorder.service.SalesOrderReceiptAttemptService;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.springframework.http.MediaType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -58,6 +63,19 @@ class SalesOrderControllerTest {
 
     @MockitoBean
     private StockClient stockClient;
+
+    @MockitoBean
+    private SalesOrderReceiptAttemptService receiptAttemptService;
+
+    @MockitoBean
+    private SalesOrderApprovalTransactions approvalTransactions;
+
+    @BeforeEach
+    void acceptReceiptAttempt() {
+        when(receiptAttemptService.begin(any(), any(), any(), any()))
+                .thenAnswer(invocation -> new SalesOrderReceiptAttemptService.Attempt(
+                        invocation.getArgument(2), invocation.getArgument(3)));
+    }
 
     private SalesOrder orderTo(String toWarehouseCode) {
         SalesOrder order = SalesOrder.request("SO-2026-0012",
@@ -131,7 +149,7 @@ class SalesOrderControllerTest {
         when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         String body = """
-            {"desiredDate":"%s","priority":"URGENT","lines":[{"sku":"OIL-FLT-001","quantity":2}]}
+            {"desiredDate":"%s","priority":"URGENT","lines":[{"sku":"OIL-FLT-001","quantity":1000000}]}
             """.formatted(LocalDate.now().plusDays(7));
 
         mockMvc.perform(post(CREATE_URL)
@@ -142,8 +160,28 @@ class SalesOrderControllerTest {
                         .header("Idempotency-Key", "key-1")
                         .content(body))
                 .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.lines[0].quantity").value(1_000_000))
                 .andExpect(jsonPath("$.priority").value("URGENT"))
                 .andExpect(jsonPath("$.requestedBy").value("BR003"));
+    }
+
+    @Test
+    @DisplayName("줄 수량이 1,000,000개를 넘으면 400 VALIDATION_ERROR로 응답한다")
+    void create_quantityOverLimit_badRequest() throws Exception {
+        String body = """
+            {"desiredDate":"%s","lines":[{"sku":"OIL-FLT-001","quantity":1000001}]}
+            """.formatted(LocalDate.now().plusDays(7));
+
+        mockMvc.perform(post(CREATE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", "WH-BR-001")
+                        .header("X-Employee-Number", "BR003")
+                        .header("Idempotency-Key", "key-quantity")
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.errors[0].field").value("lines[0].quantity"));
     }
 
     @Test
@@ -228,8 +266,14 @@ class SalesOrderControllerTest {
     @Test
     @DisplayName("본사가 승인하면 200과 APPROVED를 응답한다")
     void approve_ok() throws Exception {
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
-                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+        SalesOrder order = orderTo("WH-BR-001");
+        when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
+                .thenReturn(new SalesOrderApprovalTransactions.Attempt(order, "HQ002", true));
+        when(approvalTransactions.complete(eq("SO-2026-0012"), eq("HQ002"), any(), any()))
+                .thenAnswer(invocation -> {
+                    order.approve("HQ002", invocation.getArgument(2));
+                    return order;
+                });
 
         mockMvc.perform(post(URL + "/approve", "SO-2026-0012")
                         .header("X-Tenancy-Type", "HQ")
@@ -243,7 +287,7 @@ class SalesOrderControllerTest {
     @Test
     @DisplayName("본사가 거절하면 200과 REJECTED, 거절 사유를 응답한다")
     void reject_ok() throws Exception {
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
@@ -274,7 +318,7 @@ class SalesOrderControllerTest {
     @Test
     @DisplayName("지점이 본인 발주를 취소하면 200과 CANCELED, 취소 사유를 응답한다")
     void cancel_ok() throws Exception {
-        when(salesOrderRepository.findBySoNumber("SO-2026-0012"))
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
         mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
@@ -288,6 +332,33 @@ class SalesOrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELED"))
                 .andExpect(jsonPath("$.cancelReason").value("중복 작성"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "BRANCH_MANAGER, WH-BR-001, false, 200, CANCELED",
+            "BRANCH_STAFF, WH-BR-001, false, 403, FORBIDDEN",
+            "BRANCH_MANAGER, WH-BR-002, false, 404, SALES_ORDER_NOT_FOUND",
+            "BRANCH_MANAGER, WH-BR-001, true, 403, FORBIDDEN"
+    })
+    @DisplayName("다른 직원의 발주 취소는 지점장에게 자기 지점의 승인 대기 건만 허용한다")
+    void cancel_anotherEmployeesOrder_checksRoleBranchAndStatus(
+            String role, String branchCode, boolean approved, int expectedStatus, String expectedResult) throws Exception {
+        SalesOrder order = orderTo("WH-BR-001");
+        if (approved) {
+            order.approve("HQ001", LocalDate.of(2026, 12, 8));
+        }
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
+
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header("X-Tenancy-Type", "BRANCH")
+                        .header("X-Tenancy-Code", branchCode)
+                        .header("X-Employee-Number", "BR999")
+                        .header("X-User-Role", role)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().is(expectedStatus))
+                .andExpect(jsonPath(expectedStatus == 200 ? "$.status" : "$.code").value(expectedResult));
     }
 
     @Test

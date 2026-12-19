@@ -26,6 +26,24 @@ public class StockClient {
 
     private final RestClient inventoryRestClient;
 
+    public boolean isReservationCommitted(String soNumber) {
+        try {
+            inventoryRestClient.get()
+                    .uri("/internal/stocks/commands/{commandId}", SO_RESERVE + soNumber)
+                    .retrieve()
+                    .toBodilessEntity();
+            return true;
+        } catch (HttpClientErrorException.NotFound e) {
+            InventoryError error = e.getResponseBodyAs(InventoryError.class);
+            if (error != null && "STOCK_COMMAND_NOT_COMMITTED".equals(error.code())) {
+                return false;
+            }
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        } catch (RestClientException e) {
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE, e);
+        }
+    }
+
     public void reserve(SalesOrder order, String performedBy) {
         StockCommandRequest request = buildRequest(order, SO_RESERVE, order.getFromWarehouseCode(), performedBy);
 
