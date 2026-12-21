@@ -1,10 +1,10 @@
 package com.allright.serversales.dashboard.controller.docs;
 
-import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
-import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
-import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.dto.response.BranchDashboardResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardChartsResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
-import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardTodosResponse;
 import com.allright.serversales.global.exception.ErrorResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;

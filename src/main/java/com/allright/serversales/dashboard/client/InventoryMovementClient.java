@@ -1,6 +1,6 @@
 package com.allright.serversales.dashboard.client;
 
-import com.allright.serversales.dashboard.dto.DashboardChartsResponse.DailyMovement;
+import com.allright.serversales.dashboard.dto.response.DashboardChartsResponse.DailyMovement;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;

@@ -1,6 +1,6 @@
 package com.allright.serversales.dashboard.client;
 
-import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardSummaryResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

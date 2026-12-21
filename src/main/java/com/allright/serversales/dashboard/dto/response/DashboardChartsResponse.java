@@ -1,4 +1,4 @@
-package com.allright.serversales.dashboard.dto;
+package com.allright.serversales.dashboard.dto.response;
 
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
