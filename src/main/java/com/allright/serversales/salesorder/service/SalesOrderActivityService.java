@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -21,9 +22,14 @@ public class SalesOrderActivityService {
     private final Clock clock;
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void record(String orderNumber, String employeeNumber, SalesOrderStatus action) {
-        salesOrderActivityRepository.save(new SalesOrderActivity(
+    public SalesOrderActivity record(String orderNumber, String employeeNumber, SalesOrderStatus action) {
+        return salesOrderActivityRepository.save(new SalesOrderActivity(
                 orderNumber, employeeNumber, action, OffsetDateTime.now(clock)));
+    }
+
+    public Optional<SalesOrderActivity> findLatest(String orderNumber, SalesOrderStatus action) {
+        return salesOrderActivityRepository
+                .findFirstByOrderNumberAndActionOrderByOccurredAtDescIdDesc(orderNumber, action);
     }
 
     public List<SalesOrderActivityResponse> getRecentActivities(String employeeNumber) {
