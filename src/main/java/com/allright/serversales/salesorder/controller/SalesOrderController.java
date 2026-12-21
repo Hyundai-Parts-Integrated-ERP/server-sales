@@ -85,10 +85,11 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     public SalesOrderResponse reject(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
             @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
             @PathVariable String soNumber,
             @RequestBody SalesOrderRejectRequest request) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
-        return salesOrderService.reject(tenancy, soNumber, request);
+        return salesOrderService.reject(tenancy, employeeNumber, soNumber, request);
     }
 
     @Override

@@ -68,6 +68,12 @@ class SalesOrderServiceTest {
     @Mock
     private SalesOrderRepository salesOrderRepository;
 
+    @Mock
+    private SalesOrderCreationTransactions creationTransactions;
+
+    @Mock
+    private SalesOrderActivityService salesOrderActivityService;
+
     @Spy
     private Clock clock = Clock.fixed(Instant.parse("2026-12-08T00:00:00Z"),
             ZoneId.of("Asia/Seoul"));
@@ -127,7 +133,7 @@ class SalesOrderServiceTest {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
         when(itemClient.lookup(List.of("OIL-FLT-001"))).thenReturn(Map.of("OIL-FLT-001", OIL_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
-        when(salesOrderRepository.save(any(SalesOrder.class)))
+        when(creationTransactions.saveRequested(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -137,7 +143,7 @@ class SalesOrderServiceTest {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-001"));
         when(itemClient.lookup(List.of("OIL-FLT-001"))).thenReturn(Map.of("OIL-FLT-001", OIL_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(12L);
-        when(salesOrderRepository.save(any(SalesOrder.class)))
+        when(creationTransactions.saveRequested(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
         SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-1",
@@ -145,7 +151,7 @@ class SalesOrderServiceTest {
 
         assertThat(response.soNumber()).isEqualTo("SO-2026-0012");
         ArgumentCaptor<SalesOrder> capture = ArgumentCaptor.forClass(SalesOrder.class);
-        verify(salesOrderRepository).save(capture.capture());
+        verify(creationTransactions).saveRequested(capture.capture());
         assertThat(capture.getValue().getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
     }
 
@@ -156,7 +162,7 @@ class SalesOrderServiceTest {
         when(itemClient.lookup(List.of("OIL-FLT-001", "AIR-FLT-002")))
                 .thenReturn(Map.of("OIL-FLT-001", OIL_FILTER, "AIR-FLT-002", AIR_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
-        when(salesOrderRepository.save(any(SalesOrder.class)))
+        when(creationTransactions.saveRequested(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
         SalesOrderCreateRequest request = new SalesOrderCreateRequest("테스트", DESIRED_DATE, null, List.of(
@@ -181,7 +187,7 @@ class SalesOrderServiceTest {
                 .extracting(e -> ((BusinessException) e).getErrorCode())
                 .isEqualTo(CommonErrorCode.FORBIDDEN);
 
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(creationTransactions, never()).saveRequested(any(SalesOrder.class));
     }
 
     @Test
@@ -199,7 +205,7 @@ class SalesOrderServiceTest {
                             .satisfies(v -> assertThat(v.reason()).isEqualTo("비활성 부품입니다."));
                 });
 
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(creationTransactions, never()).saveRequested(any(SalesOrder.class));
     }
 
     @Test
@@ -215,7 +221,7 @@ class SalesOrderServiceTest {
                             .containsExactly("lines[0].sku");
                 });
 
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(creationTransactions, never()).saveRequested(any(SalesOrder.class));
         verify(salesOrderRepository, never()).nextNumberSequence();
     }
 
@@ -233,7 +239,7 @@ class SalesOrderServiceTest {
 
         assertThat(response.soNumber()).isEqualTo("SO-2026-0007");
         assertThat(response.totalAmount()).isEqualTo(6400L);
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(creationTransactions, never()).saveRequested(any(SalesOrder.class));
     }
 
     @Test
@@ -249,7 +255,7 @@ class SalesOrderServiceTest {
                 request("OIL-FLT-001", 5)))
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.IDEMPOTENCY_KEY_REUSED));
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(creationTransactions, never()).saveRequested(any(SalesOrder.class));
     }
 
     @Test
@@ -258,7 +264,7 @@ class SalesOrderServiceTest {
         when(warehouseClient.findSupplyWarehouseCode("WH-BR-001")).thenReturn(Optional.of("WH-HQ-002"));
         when(itemClient.lookup(List.of("OIL-FLT-001"))).thenReturn(Map.of("OIL-FLT-001", OIL_FILTER));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
-        when(salesOrderRepository.save(any(SalesOrder.class)))
+        when(creationTransactions.saveRequested(any(SalesOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
         SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER,"key-7",
@@ -275,7 +281,7 @@ class SalesOrderServiceTest {
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.SUPPLY_WAREHOUSE_NOT_FOUND));
 
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(creationTransactions, never()).saveRequested(any(SalesOrder.class));
     }
 
     @Test
@@ -380,7 +386,7 @@ class SalesOrderServiceTest {
                             .containsExactly("lines");
                 });
         verifyNoInteractions(warehouseClient, itemClient);
-        verify(salesOrderRepository, never()).save(any());
+        verify(creationTransactions, never()).saveRequested(any());
     }
 
     @Test
@@ -395,7 +401,7 @@ class SalesOrderServiceTest {
                     sku -> sku, sku -> new ItemInfo(sku, sku, "EA", 100L, true)));
         });
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
-        when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(creationTransactions.saveRequested(any(SalesOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         SalesOrderResponse response = salesOrderService.create(BRANCH, EMPLOYEE_NUMBER, "key-50",
                 new SalesOrderCreateRequest(null, DESIRED_DATE, null, lines));
@@ -422,7 +428,7 @@ class SalesOrderServiceTest {
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.VALIDATION_ERROR));
 
-        verify(salesOrderRepository, never()).save(any(SalesOrder.class));
+        verify(creationTransactions, never()).saveRequested(any(SalesOrder.class));
     }
 
     @Test
@@ -628,7 +634,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        SalesOrderResponse response = salesOrderService.reject(HQ, "SO-2026-0012",
+        SalesOrderResponse response = salesOrderService.reject(HQ, "HQ002", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, "본사 재고 없음"));
 
         assertThat(response.status()).isEqualTo("REJECTED");
@@ -643,7 +649,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.reject(HQ, "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, "HQ002", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OTHER, " ")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.VALIDATION_ERROR));
@@ -658,7 +664,7 @@ class SalesOrderServiceTest {
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.reject(HQ, "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, "HQ002", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, null)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
@@ -670,7 +676,7 @@ class SalesOrderServiceTest {
     @Test
     @DisplayName("지점은 발주를 거절할 수 없다")
     void reject_branch_forbidden() {
-        assertThatThrownBy(() -> salesOrderService.reject(BRANCH, "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.reject(BRANCH, "BR001", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, null)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.FORBIDDEN));
@@ -690,6 +696,7 @@ class SalesOrderServiceTest {
         assertThat(response.status()).isEqualTo("CANCELED");
         assertThat(response.cancelReason()).isEqualTo("중복 작성");
         verifyNoInteractions(stockClient);
+        verify(salesOrderActivityService).record("SO-2026-0012", EMPLOYEE_NUMBER, SalesOrderStatus.CANCELED);
     }
 
     @Test
@@ -775,7 +782,9 @@ class SalesOrderServiceTest {
                 new SalesOrderCancelRequest("재고 오류"));
 
         assertThat(response.status()).isEqualTo("CANCELED");
-        verify(stockClient).release(order, "HQ002");
+        InOrder cancelOrder = inOrder(stockClient, salesOrderActivityService);
+        cancelOrder.verify(stockClient).release(order, "HQ002");
+        cancelOrder.verify(salesOrderActivityService).record("SO-2026-0012", "HQ002", SalesOrderStatus.CANCELED);
     }
 
     @Test
@@ -793,6 +802,7 @@ class SalesOrderServiceTest {
                         .isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
 
         assertThat(order.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        verifyNoInteractions(salesOrderActivityService);
     }
 
     @Test

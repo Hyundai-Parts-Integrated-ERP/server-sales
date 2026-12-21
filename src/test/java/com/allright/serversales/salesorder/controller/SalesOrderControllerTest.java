@@ -1,5 +1,6 @@
 package com.allright.serversales.salesorder.controller;
 
+import com.allright.serversales.global.auth.AuthHeaders;
 import com.allright.serversales.global.config.ClockConfig;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.ItemInfo;
@@ -8,9 +9,12 @@ import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
+import com.allright.serversales.salesorder.service.SalesOrderActivityService;
 import com.allright.serversales.salesorder.service.SalesOrderApprovalTransactions;
+import com.allright.serversales.salesorder.service.SalesOrderCreationTransactions;
 import com.allright.serversales.salesorder.service.SalesOrderReceiptAttemptService;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import java.util.Map;
@@ -20,6 +24,8 @@ import org.springframework.http.MediaType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -36,6 +42,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -69,6 +76,12 @@ class SalesOrderControllerTest {
 
     @MockitoBean
     private SalesOrderApprovalTransactions approvalTransactions;
+
+    @MockitoBean
+    private SalesOrderCreationTransactions creationTransactions;
+
+    @MockitoBean
+    private SalesOrderActivityService salesOrderActivityService;
 
     @BeforeEach
     void acceptReceiptAttempt() {
@@ -146,7 +159,7 @@ class SalesOrderControllerTest {
         when(itemClient.lookup(List.of("OIL-FLT-001")))
                 .thenReturn(Map.of("OIL-FLT-001", new ItemInfo("OIL-FLT-001", "오일필터", "EA", 3200L, true)));
         when(salesOrderRepository.nextNumberSequence()).thenReturn(1L);
-        when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(creationTransactions.saveRequested(any(SalesOrder.class))).thenAnswer(inv -> inv.getArgument(0));
 
         String body = """
             {"desiredDate":"%s","priority":"URGENT","lines":[{"sku":"OIL-FLT-001","quantity":1000000}]}
@@ -285,7 +298,7 @@ class SalesOrderControllerTest {
     }
 
     @Test
-    @DisplayName("본사가 거절하면 200과 REJECTED, 거절 사유를 응답한다")
+    @DisplayName("본사가 거절하면 인증된 처리자로 이력을 남기고 거절 사유를 응답한다")
     void reject_ok() throws Exception {
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
@@ -293,6 +306,7 @@ class SalesOrderControllerTest {
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
+                        .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"reasonCode": "OUT_OF_STOCK", "memo": "본사 재고 없음"}
@@ -301,6 +315,32 @@ class SalesOrderControllerTest {
                 .andExpect(jsonPath("$.status").value("REJECTED"))
                 .andExpect(jsonPath("$.rejectReasonCode").value("OUT_OF_STOCK"))
                 .andExpect(jsonPath("$.rejectMemo").value("본사 재고 없음"));
+        verify(salesOrderActivityService).record("SO-2026-0012", "HQ002", SalesOrderStatus.REJECTED);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {" ", "1234567890123456789012345678901"})
+    @DisplayName("거절 처리자 사번이 누락되거나 잘못되면 400으로 응답하고 이력을 남기지 않는다")
+    void reject_invalidEmployeeNumber_badRequest(String employeeNumber) throws Exception {
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        var request = post(URL + "/reject", "SO-2026-0012")
+                .header(AuthHeaders.TENANCY_TYPE, "HQ")
+                .header(AuthHeaders.TENANCY_CODE, "HQ")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"reasonCode": "OUT_OF_STOCK"}
+                        """);
+        if (employeeNumber != null) {
+            request.header(AuthHeaders.EMPLOYEE_NUMBER, employeeNumber);
+        }
+
+        mockMvc.perform(request)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        verifyNoInteractions(salesOrderRepository, salesOrderActivityService);
     }
 
     @Test
@@ -309,6 +349,7 @@ class SalesOrderControllerTest {
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
+                        .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isBadRequest())

@@ -2,6 +2,7 @@ package com.allright.serversales.salesorder.service;
 
 import com.allright.serversales.global.exception.BusinessException;
 import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
@@ -21,6 +22,7 @@ public class SalesOrderApprovalTransactions {
     private final SalesOrderRepository salesOrderRepository;
     private final JdbcClient jdbcClient;
     private final ApplicationEventPublisher eventPublisher;
+    private final SalesOrderActivityService salesOrderActivityService;
 
     @Transactional
     public Attempt begin(String soNumber, String employeeNumber) {
@@ -49,6 +51,7 @@ public class SalesOrderApprovalTransactions {
     public SalesOrder complete(String soNumber, String employeeNumber, LocalDate approvedDate, String traceId) {
         SalesOrder order = lockRequestedOrder(soNumber);
         order.approve(employeeNumber, approvedDate);
+        salesOrderActivityService.record(order.getSoNumber(), employeeNumber, SalesOrderStatus.APPROVED);
         Hibernate.initialize(order.getLines());
         eventPublisher.publishEvent(new SalesOrderApprovedEvent(
                 order.getSoNumber(), order.getToWarehouseCode(), employeeNumber, traceId));
