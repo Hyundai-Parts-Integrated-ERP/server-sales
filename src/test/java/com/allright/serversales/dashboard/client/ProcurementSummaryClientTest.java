@@ -24,20 +24,21 @@ class ProcurementSummaryClientTest {
     void setUp() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://procurement");
         server = MockRestServiceServer.bindTo(builder).build();
-        client = new ProcurementSummaryClient(builder.build());
+        client = new ProcurementSummaryClient(builder.build(), "test-internal-token");
     }
 
     @Test
-    @DisplayName("역할 헤더를 보내 구매 KPI를 조회하고 도착 예정과 지연 건수만 받는다")
-    void getSummary_sendsRoleAndReadsTwoFields() {
-        server.expect(requestTo("http://procurement/api/v1/procurement/purchase-orders/summary"))
+    @DisplayName("내부 토큰으로 구매 KPI를 조회하고 진행 중과 지연 건수를 기존 응답에 매핑한다")
+    void getSummary_sendsInternalTokenAndMapsKpi() {
+        server.expect(requestTo("http://procurement/internal/purchase-orders/summary"))
                 .andExpect(method(HttpMethod.GET))
-                .andExpect(header("X-User-Role", "HQ_MANAGER"))
+                .andExpect(header("X-Internal-Token", "test-internal-token"))
                 .andRespond(withSuccess("""
-                        {"activeCount":9,"draftCount":3,"inTransitCount":4,"delayedCount":1}
+                        {"inProgressCount":4,"arrivingWithin7DaysCount":2,"delayedCount":1,"draftCount":3,
+                         "statusCounts":{"DRAFT":3,"CONFIRMED":4,"RECEIVED":2,"CANCELED":0},"delayed":[]}
                         """, MediaType.APPLICATION_JSON));
 
-        DashboardSummaryResponse.Procurement result = client.getSummary("HQ_MANAGER");
+        DashboardSummaryResponse.Procurement result = client.getSummary();
 
         assertThat(result).isEqualTo(new DashboardSummaryResponse.Procurement(4, 1));
         server.verify();

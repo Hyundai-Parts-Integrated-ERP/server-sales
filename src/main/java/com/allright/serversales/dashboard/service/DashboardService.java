@@ -86,9 +86,8 @@ public class DashboardService {
 
         LocalDate today = LocalDate.now(clock);
         var orders = todoQueryService.findOrders(type, today);
-        // 오늘 포함 365일은 Procurement가 허용하는 최대 조회 기간임
         var procurementResult = orders.delayed() == null ? null
-                : calls.submit(() -> procurementTodoClient.findConfirmedOrders(role, today.minusDays(364), today));
+                : calls.submit(procurementTodoClient::findDelayedOrders);
 
         List<String> unavailableServices = new ArrayList<>();
         Map<String, String> branchNames = new HashMap<>();
@@ -118,23 +117,14 @@ public class DashboardService {
                             ChronoUnit.DAYS.between(order.desiredDate(), today)))
                     .toList();
 
-            List<ProcurementTodoClient.PurchaseOrderItem> confirmedOrders = fetch("procurement",
+            var delayedPurchaseOrders = fetch("procurement",
                     () -> calls.await(procurementResult), unavailableServices);
-            // 조회에 실패했으면 구매 주문 지연만 비우고 발주 지연은 그대로 내려줌
-            List<DashboardTodosResponse.DelayedTodo> delayedPurchaseOrders = confirmedOrders == null
-                    ? List.of()
-                    : confirmedOrders.stream()
-                            // 예정일이 오늘이면 아직 지연이 아님
-                            .filter(po -> po.expectedDate() != null && po.expectedDate().isBefore(today))
-                            .map(po -> new DashboardTodosResponse.DelayedTodo(
-                                    DashboardTodosResponse.DelayedType.PURCHASE_ORDER,
-                                    po.poNumber(),
-                                    po.vendorName(),
-                                    ChronoUnit.DAYS.between(po.expectedDate(), today)))
-                            .toList();
+            // 구매 조회가 실패해도 지점 발주 지연은 응답에 남김
+            List<DashboardTodosResponse.DelayedTodo> purchaseOrders =
+                    delayedPurchaseOrders == null ? List.of() : delayedPurchaseOrders;
 
-            // 두 목록을 합친 뒤에야 전체 기준 상위 7건을 알 수 있어서 합친 다음에 자름
-            delayed = Stream.concat(delayedSalesOrders.stream(), delayedPurchaseOrders.stream())
+            // 제공받은 구매 지연과 지점 발주를 합친 뒤 지연 일수 기준으로 최대 7건을 고름
+            delayed = Stream.concat(delayedSalesOrders.stream(), purchaseOrders.stream())
                     .sorted(Comparator.comparingLong(DashboardTodosResponse.DelayedTodo::delayDays).reversed())
                     .limit(7)
                     .toList();
