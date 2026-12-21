@@ -670,6 +670,11 @@ public interface SalesOrderControllerDocs {
             @Parameter(description = "소속 코드. Gateway가 채움", example = "HQ")
             String tenancyCode,
 
+            @Parameter(description = "거절 처리자 사원번호. 필수이고 30자 이하임. Gateway가 채움",
+                    example = "HQ002")
+            @NotBlank @Size(max = 30)
+            String employeeNumber,
+
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber,
 

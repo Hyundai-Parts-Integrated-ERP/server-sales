@@ -61,6 +61,8 @@ public class SalesOrderService {
     private static final String BRANCH_IDEMPOTENCY_CONSTRAINT = "uk_sales_orders_branch_idempotency";
 
     private final SalesOrderRepository salesOrderRepository;
+    private final SalesOrderCreationTransactions creationTransactions;
+    private final SalesOrderActivityService salesOrderActivityService;
     private final ItemClient itemClient;
     private final WarehouseClient warehouseClient;
     private final StockClient stockClient;
@@ -147,7 +149,7 @@ public class SalesOrderService {
         }
 
         try {
-            return toResponse(salesOrderRepository.save(order));
+            return toResponse(creationTransactions.saveRequested(order));
         } catch (DataIntegrityViolationException e) {
             if (!isBranchIdempotencyConflict(e)) {
                 throw e;
@@ -201,7 +203,8 @@ public class SalesOrderService {
     }
 
     @Transactional
-    public SalesOrderResponse reject(Tenancy tenancy, String soNumber, SalesOrderRejectRequest request) {
+    public SalesOrderResponse reject(Tenancy tenancy, String employeeNumber,
+                                     String soNumber, SalesOrderRejectRequest request) {
         // 거절은 본사 업무
         if (!tenancy.isHq()) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
@@ -228,6 +231,7 @@ public class SalesOrderService {
 
         // 승인과 달리 예약한 재고가 없어서 Inventory를 호출하지 않음
         order.reject(request.reasonCode(), request.memo());
+        salesOrderActivityService.record(order.getSoNumber(), employeeNumber, SalesOrderStatus.REJECTED);
 
         return toResponse(order);
     }
@@ -274,6 +278,7 @@ public class SalesOrderService {
             stockClient.release(order, employeeNumber);
         }
         order.cancel(request.reason());
+        salesOrderActivityService.record(order.getSoNumber(), employeeNumber, SalesOrderStatus.CANCELED);
 
         return toResponse(order);
     }
@@ -368,6 +373,7 @@ public class SalesOrderService {
 
         order.receive(employeeNumber, receivingWarehouse, attempt.receivedDate(), received,
                 discrepancy ? reason : null, discrepancy ? memo : null);
+        salesOrderActivityService.record(order.getSoNumber(), employeeNumber, SalesOrderStatus.RECEIVED);
 
         if (discrepancy) {
             eventPublisher.publishEvent(new SalesOrderReceivedWithDiscrepancyEvent(
