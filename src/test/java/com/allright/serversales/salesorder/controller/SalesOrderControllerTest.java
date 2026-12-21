@@ -8,6 +8,7 @@ import com.allright.serversales.salesorder.client.StockAvailability;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderActivity;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
@@ -35,6 +36,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -117,6 +119,7 @@ class SalesOrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.soNumber").value("SO-2026-0012"))
                 .andExpect(jsonPath("$.lines[0].lineNo").value(1));
+        verifyNoInteractions(salesOrderActivityService);
     }
 
     @Test
@@ -303,6 +306,10 @@ class SalesOrderControllerTest {
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
+        when(salesOrderActivityService.record("SO-2026-0012", "HQ002", SalesOrderStatus.REJECTED))
+                .thenReturn(new SalesOrderActivity("SO-2026-0012", "HQ002", SalesOrderStatus.REJECTED,
+                        OffsetDateTime.parse("2026-12-09T15:00:00Z")));
+
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
@@ -313,6 +320,10 @@ class SalesOrderControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.rejectedBy").value("HQ002"))
+                .andExpect(jsonPath("$.rejectedAt").value("2026-12-10"))
+                .andExpect(jsonPath("$.canceledBy").doesNotExist())
+                .andExpect(jsonPath("$.canceledAt").doesNotExist())
                 .andExpect(jsonPath("$.rejectReasonCode").value("OUT_OF_STOCK"))
                 .andExpect(jsonPath("$.rejectMemo").value("본사 재고 없음"));
         verify(salesOrderActivityService).record("SO-2026-0012", "HQ002", SalesOrderStatus.REJECTED);
@@ -362,6 +373,10 @@ class SalesOrderControllerTest {
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
+        when(salesOrderActivityService.record("SO-2026-0012", "BR003", SalesOrderStatus.CANCELED))
+                .thenReturn(new SalesOrderActivity("SO-2026-0012", "BR003", SalesOrderStatus.CANCELED,
+                        OffsetDateTime.parse("2026-12-09T15:00:00Z")));
+
         mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
                         .header("X-Tenancy-Type", "BRANCH")
                         .header("X-Tenancy-Code", "WH-BR-001")
@@ -372,6 +387,10 @@ class SalesOrderControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELED"))
+                .andExpect(jsonPath("$.canceledBy").value("BR003"))
+                .andExpect(jsonPath("$.canceledAt").value("2026-12-10"))
+                .andExpect(jsonPath("$.rejectedBy").doesNotExist())
+                .andExpect(jsonPath("$.rejectedAt").doesNotExist())
                 .andExpect(jsonPath("$.cancelReason").value("중복 작성"));
     }
 
