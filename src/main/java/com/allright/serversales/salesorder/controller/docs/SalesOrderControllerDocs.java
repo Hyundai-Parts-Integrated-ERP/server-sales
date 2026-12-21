@@ -255,6 +255,7 @@ public interface SalesOrderControllerDocs {
     @Operation(summary = "발주 요청 상세",
             description = """
             SO 번호로 발주 요청 한 건과 라인을 조회함
+            - 취소·거절 시 처리자 사번과 한국 기준 처리일을 제공함. 해당 이력이 없는 과거 발주는 처리자와 처리일이 null임
             - 본사(`HQ`)는 모든 지점의 SO를 조회함
             - 지점(`BRANCH`)은 도착 창고가 자기 지점 창고인 SO만 조회함
             - 다른 지점의 SO는 존재 여부를 알리지 않도록 없는 SO와 같은 404 `SALES_ORDER_NOT_FOUND`로 응답함
@@ -573,7 +574,7 @@ public interface SalesOrderControllerDocs {
             본사가 지점의 발주 요청(SO)을 사유와 함께 거절함
             - 본사(`HQ`)만 거절 가능함
             - `REQUESTED` 상태의 SO만 거절 가능함
-            - 거절하면 상태가 `REJECTED`가 되고 사유(`rejectReasonCode`)와 메모(`rejectMemo`)가 저장됨. 지점은 상세 조회에서 사유를 확인함
+            - 거절하면 상태가 `REJECTED`가 되고 사유(`rejectReasonCode`)와 메모(`rejectMemo`)가 저장됨. 응답과 상세 조회에서 거절자 사번(`rejectedBy`)과 거절일(`rejectedAt`)을 확인할 수 있음
             - `reasonCode`는 `OUT_OF_STOCK`, `POLICY_VIOLATION`, `DUPLICATE_REQUEST`, `OTHER` 중 하나이고 필수임
             - `reasonCode`가 `OTHER`이면 `memo`가 필수이고 빈 값이면 400 `VALIDATION_ERROR`임
             - 승인과 달리 예약한 재고가 없으므로 Inventory를 호출하지 않음
@@ -687,7 +688,7 @@ public interface SalesOrderControllerDocs {
             - 지점장(`BRANCH_MANAGER`)은 자기 지점의 모든 `REQUESTED` SO를 취소할 수 있음
             - 그 외 지점 사용자는 자기 지점에서 본인이 작성한 `REQUESTED` SO만 취소할 수 있음. 지점의 취소 사유는 선택임
             - 본사(`HQ`)는 `REQUESTED`와 `APPROVED` SO를 취소 가능함. 사유(`reason`)가 필수이고 비어 있으면 400 `VALIDATION_ERROR`임
-            - 취소하면 상태가 `CANCELED`가 되고 사유가 `cancelReason`으로 저장됨. 지점은 상세 조회에서 사유를 확인함
+            - 취소하면 상태가 `CANCELED`가 되고 사유가 `cancelReason`으로 저장됨. 응답과 상세 조회에서 취소자 사번(`canceledBy`)과 취소일(`canceledAt`)을 확인할 수 있음
             - `APPROVED` SO를 취소하면 Inventory에 예약 해제를 요청한 뒤 `CANCELED`로 바꿈. 해제가 실패하면 상태는 `APPROVED`로 유지됨
             - `REQUESTED` SO는 예약한 재고가 없으므로 Inventory를 호출하지 않음
             - `REJECTED`, `RECEIVED`, `CANCELED` SO는 취소할 수 없음
