@@ -66,7 +66,7 @@ public class DashboardExternalAggregates {
     }
 
     public CompletableFuture<DashboardSummaryResponse.Procurement> procurementSummary(String role) {
-        return cached(procurementSummary, role, "procurement", () -> procurementSummaryClient.getSummary(role));
+        return cached(procurementSummary, role, "procurement", procurementSummaryClient::getSummary);
     }
 
     public CompletableFuture<List<DashboardChartsResponse.DailyMovement>> inventoryChart(LocalDate from, LocalDate to) {

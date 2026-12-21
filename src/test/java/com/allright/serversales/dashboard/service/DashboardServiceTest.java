@@ -125,7 +125,7 @@ class DashboardServiceTest {
                     .isTrue();
             return new DashboardSummaryResponse.Inventory(0, 0, 0, 0);
         });
-        when(procurementSummaryClient.getSummary(HQ_ROLE)).thenAnswer(invocation -> {
+        when(procurementSummaryClient.getSummary()).thenAnswer(invocation -> {
             procurementStarted.countDown();
             return new DashboardSummaryResponse.Procurement(0, 0);
         });
@@ -140,7 +140,7 @@ class DashboardServiceTest {
         var inventory = new DashboardSummaryResponse.Inventory(0, 0, 0, 0);
         when(inventorySummaryClient.getSummary()).thenReturn(inventory);
         var procurement = new DashboardSummaryResponse.Procurement(2, 1);
-        when(procurementSummaryClient.getSummary(HQ_ROLE))
+        when(procurementSummaryClient.getSummary())
                 .thenThrow(new ResourceAccessException("timeout"))
                 .thenReturn(procurement);
 
@@ -149,12 +149,12 @@ class DashboardServiceTest {
         cacheTime.addAndGet(Duration.ofSeconds(59).toNanos());
         assertThat(dashboardService.getSummary(HQ, HQ_ROLE).inventory()).isEqualTo(inventory);
         verify(inventorySummaryClient).getSummary();
-        verify(procurementSummaryClient, times(2)).getSummary(HQ_ROLE);
+        verify(procurementSummaryClient, times(2)).getSummary();
 
         cacheTime.addAndGet(Duration.ofSeconds(2).toNanos());
         assertThat(dashboardService.getSummary(HQ, HQ_ROLE).unavailableServices()).isEmpty();
         verify(inventorySummaryClient, times(2)).getSummary();
-        verify(procurementSummaryClient, times(3)).getSummary(HQ_ROLE);
+        verify(procurementSummaryClient, times(3)).getSummary();
         verify(salesOrderService, times(4)).getKpi(HQ);
     }
 
@@ -165,7 +165,7 @@ class DashboardServiceTest {
         // 두 서비스가 정상일 때만 unavailableServices가 비므로 값을 채워 둠
         when(inventorySummaryClient.getSummary())
                 .thenReturn(new DashboardSummaryResponse.Inventory(0, 0, 0, 0));
-        when(procurementSummaryClient.getSummary(HQ_ROLE))
+        when(procurementSummaryClient.getSummary())
                 .thenReturn(new DashboardSummaryResponse.Procurement(0, 0));
 
         DashboardSummaryResponse response = dashboardService.getSummary(HQ, HQ_ROLE);
@@ -191,10 +191,10 @@ class DashboardServiceTest {
     }
 
     @Test
-    @DisplayName("본사는 요청자의 역할을 Procurement에 넘겨 구매 KPI 2종을 받는다")
+    @DisplayName("본사 요약 응답에 Procurement의 구매 KPI 2종을 포함한다")
     void getSummary_hq_includesProcurementKpi() {
         when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(0, 0, 0, 0, 0, 0, 0));
-        when(procurementSummaryClient.getSummary(HQ_ROLE))
+        when(procurementSummaryClient.getSummary())
                 .thenReturn(new DashboardSummaryResponse.Procurement(4, 1));
 
         DashboardSummaryResponse response = dashboardService.getSummary(HQ, HQ_ROLE);
@@ -208,7 +208,7 @@ class DashboardServiceTest {
     void getSummary_inventoryDown_onlyInventoryIsNull() {
         when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(inventorySummaryClient.getSummary()).thenThrow(new ResourceAccessException("timeout"));
-        when(procurementSummaryClient.getSummary(HQ_ROLE))
+        when(procurementSummaryClient.getSummary())
                 .thenReturn(new DashboardSummaryResponse.Procurement(4, 1));
 
         DashboardSummaryResponse response = dashboardService.getSummary(HQ, HQ_ROLE);
@@ -225,7 +225,7 @@ class DashboardServiceTest {
     void getSummary_bothDown_stillReturnsSalesKpi() {
         when(salesOrderService.getKpi(HQ)).thenReturn(new SalesOrderKpiResponse(3, 1, 2, 0, 0, 0, 0));
         when(inventorySummaryClient.getSummary()).thenThrow(new ResourceAccessException("timeout"));
-        when(procurementSummaryClient.getSummary(HQ_ROLE))
+        when(procurementSummaryClient.getSummary())
                 .thenThrow(new ResourceAccessException("timeout"));
 
         DashboardSummaryResponse response = dashboardService.getSummary(HQ, HQ_ROLE);
@@ -328,7 +328,7 @@ class DashboardServiceTest {
             assertThat(procurementStarted.await(2, TimeUnit.SECONDS)).isTrue();
             return "강남점";
         });
-        when(procurementTodoClient.findConfirmedOrders(eq(HQ_ROLE), any(), any())).thenAnswer(invocation -> {
+        when(procurementTodoClient.findDelayedOrders()).thenAnswer(invocation -> {
             procurementStarted.countDown();
             return List.of();
         });
@@ -337,7 +337,7 @@ class DashboardServiceTest {
         assertThat(dashboardService.getTodos(HQ, HQ_ROLE, null).unavailableServices()).isEmpty();
 
         verify(warehouseNameClient, times(2)).getName("WH-BR-001");
-        verify(procurementTodoClient, times(2)).findConfirmedOrders(eq(HQ_ROLE), any(), any());
+        verify(procurementTodoClient, times(2)).findDelayedOrders();
     }
 
     @Test
@@ -384,12 +384,9 @@ class DashboardServiceTest {
     @DisplayName("지연 탭은 지연된 구매 주문을 발주와 합쳐 지연 일수가 큰 순서로 준다")
     void getTodos_hq_mergesDelayedPurchaseOrders() {
         stubDelayedSalesOrder();
-        // 조회 기간은 Procurement 최대치(365일)에 맞춰 오늘 포함 365일로 요청함
-        when(procurementTodoClient.findConfirmedOrders(HQ_ROLE, LocalDate.of(2025, 12, 9), LocalDate.of(2026, 12, 8)))
-                .thenReturn(List.of(
-                        new ProcurementTodoClient.PurchaseOrderItem("PO-2026-0003", "한빛상사", LocalDate.of(2026, 12, 1)),
-                        // 도착 예정일이 오늘이면 아직 지연이 아님
-                        new ProcurementTodoClient.PurchaseOrderItem("PO-2026-0004", "대한부품", LocalDate.of(2026, 12, 8))));
+        when(procurementTodoClient.findDelayedOrders())
+                .thenReturn(List.of(new DashboardTodosResponse.DelayedTodo(
+                        DashboardTodosResponse.DelayedType.PURCHASE_ORDER, "PO-2026-0003", "한빛상사", 7)));
 
         DashboardTodosResponse response = dashboardService.getTodos(HQ, HQ_ROLE, null);
 
@@ -408,7 +405,7 @@ class DashboardServiceTest {
     @DisplayName("Procurement 조회가 실패하면 발주 지연만 응답하고 지점명은 그대로 채운다")
     void getTodos_procurementFails_onlySalesOrderDelayed() {
         stubDelayedSalesOrder();
-        when(procurementTodoClient.findConfirmedOrders(HQ_ROLE, LocalDate.of(2025, 12, 9), LocalDate.of(2026, 12, 8)))
+        when(procurementTodoClient.findDelayedOrders())
                 .thenThrow(new ResourceAccessException("timeout"));
 
         DashboardTodosResponse response = dashboardService.getTodos(HQ, HQ_ROLE, null);

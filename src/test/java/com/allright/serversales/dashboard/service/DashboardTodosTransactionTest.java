@@ -19,9 +19,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -59,7 +57,7 @@ class DashboardTodosTransactionTest {
                 assertOutsideSalesTransaction("Inventory");
                 return branch.equals(invocation.getArgument(0)) ? "테스트 지점" : null;
             });
-            when(procurementTodoClient.findConfirmedOrders(eq("HQ_MANAGER"), any(), any()))
+            when(procurementTodoClient.findDelayedOrders())
                     .thenAnswer(invocation -> {
                         assertOutsideSalesTransaction("Procurement");
                         return List.of();
@@ -72,7 +70,7 @@ class DashboardTodosTransactionTest {
                 assertThat(todo.summary()).isEqualTo("오일 필터 외 1건");
                 assertThat(todo.branchName()).isEqualTo("테스트 지점");
             });
-            verify(procurementTodoClient).findConfirmedOrders(eq("HQ_MANAGER"), any(), any());
+            verify(procurementTodoClient).findDelayedOrders();
         } finally {
             salesOrderRepository.deleteById(saved.getId());
         }
