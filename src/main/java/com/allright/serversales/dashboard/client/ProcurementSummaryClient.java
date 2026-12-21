@@ -1,6 +1,6 @@
 package com.allright.serversales.dashboard.client;
 
-import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardSummaryResponse;
 import com.allright.serversales.global.auth.AuthHeaders;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;

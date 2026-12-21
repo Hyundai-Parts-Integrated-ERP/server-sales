@@ -1,5 +1,6 @@
-package com.allright.serversales.salesorder.dto;
+package com.allright.serversales.salesorder.dto.response;
 
+import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 @Schema(description = "발주 요청 KPI")

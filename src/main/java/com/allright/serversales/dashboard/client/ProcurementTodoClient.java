@@ -1,6 +1,6 @@
 package com.allright.serversales.dashboard.client;
 
-import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardTodosResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;

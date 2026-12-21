@@ -2,7 +2,7 @@ package com.allright.serversales.salesorder.service;
 
 import com.allright.serversales.salesorder.domain.SalesOrderActivity;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
-import com.allright.serversales.salesorder.dto.SalesOrderActivityResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderActivityResponse;
 import com.allright.serversales.salesorder.repository.SalesOrderActivityRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;

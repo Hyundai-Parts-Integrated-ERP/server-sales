@@ -5,7 +5,7 @@ import com.allright.serversales.global.config.ClockConfig;
 import com.allright.serversales.salesorder.client.ItemClient;
 import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.client.WarehouseClient;
-import com.allright.serversales.salesorder.dto.SalesOrderActivityResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderActivityResponse;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import com.allright.serversales.salesorder.service.SalesOrderActivityService;

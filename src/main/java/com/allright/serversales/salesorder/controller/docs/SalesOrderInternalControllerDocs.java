@@ -2,8 +2,8 @@ package com.allright.serversales.salesorder.controller.docs;
 
 import com.allright.serversales.global.auth.AuthHeaders;
 import com.allright.serversales.global.exception.ErrorResponse;
-import com.allright.serversales.salesorder.dto.SalesOrderActivityResponse;
-import com.allright.serversales.salesorder.dto.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderActivityResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderKpiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
