@@ -8,9 +8,9 @@ import com.allright.serversales.salesorder.domain.DiscrepancyReason;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
-import com.allright.serversales.salesorder.dto.SalesOrderCancelRequest;
-import com.allright.serversales.salesorder.dto.SalesOrderReceiveRequest;
-import com.allright.serversales.salesorder.dto.SalesOrderResponse;
+import com.allright.serversales.salesorder.dto.request.SalesOrderCancelRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderReceiveRequest;
+import com.allright.serversales.salesorder.dto.response.SalesOrderResponse;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -19,6 +19,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.time.Clock;
@@ -59,6 +60,9 @@ class SalesOrderReceiptRecoveryTest {
     @Autowired
     private Clock clock;
 
+    @Autowired
+    private JdbcClient jdbcClient;
+
     @MockitoBean
     private StockClient stockClient;
 
@@ -78,6 +82,9 @@ class SalesOrderReceiptRecoveryTest {
     @AfterEach
     void deleteFixture() {
         if (order != null && order.getId() != null) {
+            jdbcClient.sql("DELETE FROM sales_order_activities WHERE order_number = :number")
+                    .param("number", order.getSoNumber())
+                    .update();
             salesOrderRepository.deleteById(order.getId());
         }
     }
@@ -95,6 +102,7 @@ class SalesOrderReceiptRecoveryTest {
                         e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
         assertThat(salesOrderRepository.findBySoNumber(soNumber).orElseThrow().getStatus())
                 .isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(receiptActivityEmployees()).isEmpty();
 
         assertCancellationBlocked();
         assertThatThrownBy(() -> salesOrderService.receive(BRANCH, RETRY_EMPLOYEE, soNumber, partialReceipt(0)))
@@ -105,6 +113,10 @@ class SalesOrderReceiptRecoveryTest {
 
         assertThat(result.status()).isEqualTo("RECEIVED");
         assertThat(result.receivedBy()).isEqualTo(RETRY_EMPLOYEE);
+        assertThatThrownBy(() -> salesOrderService.receive(BRANCH, FIRST_EMPLOYEE, soNumber, request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.ALREADY_RECEIVED));
+        assertThat(receiptActivityEmployees()).containsExactly(RETRY_EMPLOYEE);
         verify(stockClient, times(2)).shipReserved(any(), eq(ONE_UNIT), eq(FIRST_EMPLOYEE));
         verify(stockClient, times(2)).releaseRemaining(any(), eq(ONE_UNIT), eq(FIRST_EMPLOYEE));
         verify(stockClient, times(2)).increase(any(), eq(WAREHOUSE), eq(ONE_UNIT), eq(FIRST_EMPLOYEE));
@@ -122,10 +134,23 @@ class SalesOrderReceiptRecoveryTest {
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
         verify(stockClient, never()).increase(any(), anyString(), any(), anyString());
+        assertThat(receiptActivityEmployees()).isEmpty();
 
         assertThat(salesOrderService.receive(BRANCH, FIRST_EMPLOYEE, soNumber, request).status())
                 .isEqualTo("RECEIVED");
         verify(stockClient).increase(any(), eq(WAREHOUSE), eq(ONE_UNIT), eq(FIRST_EMPLOYEE));
+        assertThat(receiptActivityEmployees()).containsExactly(FIRST_EMPLOYEE);
+    }
+
+    private List<String> receiptActivityEmployees() {
+        return jdbcClient.sql("""
+                SELECT employee_number
+                FROM sales_order_activities
+                WHERE order_number = :number AND action = 'RECEIVED'
+                """)
+                .param("number", order.getSoNumber())
+                .query(String.class)
+                .list();
     }
 
     @Test

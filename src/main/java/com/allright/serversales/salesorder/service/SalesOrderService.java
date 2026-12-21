@@ -14,10 +14,20 @@ import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.DiscrepancyReason;
 import com.allright.serversales.salesorder.domain.RejectReason;
 import com.allright.serversales.salesorder.domain.SalesOrder;
+import com.allright.serversales.salesorder.domain.SalesOrderActivity;
 import com.allright.serversales.salesorder.domain.SalesOrderLine;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
-import com.allright.serversales.salesorder.dto.*;
+import com.allright.serversales.salesorder.dto.SalesOrderSearchCondition;
+import com.allright.serversales.salesorder.dto.SalesOrderSearchCriteria;
+import com.allright.serversales.salesorder.dto.request.SalesOrderCancelRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderReceiveRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderRejectRequest;
+import com.allright.serversales.salesorder.dto.response.SalesOrderAvailabilityResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderSummaryResponse;
 import com.allright.serversales.salesorder.event.SalesOrderReceivedWithDiscrepancyEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
@@ -61,6 +71,8 @@ public class SalesOrderService {
     private static final String BRANCH_IDEMPOTENCY_CONSTRAINT = "uk_sales_orders_branch_idempotency";
 
     private final SalesOrderRepository salesOrderRepository;
+    private final SalesOrderCreationTransactions creationTransactions;
+    private final SalesOrderActivityService salesOrderActivityService;
     private final ItemClient itemClient;
     private final WarehouseClient warehouseClient;
     private final StockClient stockClient;
@@ -147,7 +159,7 @@ public class SalesOrderService {
         }
 
         try {
-            return toResponse(salesOrderRepository.save(order));
+            return toResponse(creationTransactions.saveRequested(order));
         } catch (DataIntegrityViolationException e) {
             if (!isBranchIdempotencyConflict(e)) {
                 throw e;
@@ -201,7 +213,8 @@ public class SalesOrderService {
     }
 
     @Transactional
-    public SalesOrderResponse reject(Tenancy tenancy, String soNumber, SalesOrderRejectRequest request) {
+    public SalesOrderResponse reject(Tenancy tenancy, String employeeNumber,
+                                     String soNumber, SalesOrderRejectRequest request) {
         // 거절은 본사 업무
         if (!tenancy.isHq()) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
@@ -228,8 +241,9 @@ public class SalesOrderService {
 
         // 승인과 달리 예약한 재고가 없어서 Inventory를 호출하지 않음
         order.reject(request.reasonCode(), request.memo());
+        var activity = salesOrderActivityService.record(order.getSoNumber(), employeeNumber, SalesOrderStatus.REJECTED);
 
-        return toResponse(order);
+        return toResponse(order, activity);
     }
 
     @Transactional
@@ -274,8 +288,9 @@ public class SalesOrderService {
             stockClient.release(order, employeeNumber);
         }
         order.cancel(request.reason());
+        var activity = salesOrderActivityService.record(order.getSoNumber(), employeeNumber, SalesOrderStatus.CANCELED);
 
-        return toResponse(order);
+        return toResponse(order, activity);
     }
 
     @Transactional
@@ -368,6 +383,7 @@ public class SalesOrderService {
 
         order.receive(employeeNumber, receivingWarehouse, attempt.receivedDate(), received,
                 discrepancy ? reason : null, discrepancy ? memo : null);
+        salesOrderActivityService.record(order.getSoNumber(), employeeNumber, SalesOrderStatus.RECEIVED);
 
         if (discrepancy) {
             eventPublisher.publishEvent(new SalesOrderReceivedWithDiscrepancyEvent(
@@ -553,6 +569,20 @@ public class SalesOrderService {
     }
 
     private SalesOrderResponse toResponse(SalesOrder order) {
+        SalesOrderActivity activity = switch (order.getStatus()) {
+            case REJECTED, CANCELED -> salesOrderActivityService
+                    .findLatest(order.getSoNumber(), order.getStatus()).orElse(null);
+            default -> null;
+        };
+        return toResponse(order, activity);
+    }
+
+    private SalesOrderResponse toResponse(SalesOrder order, SalesOrderActivity activity) {
+        String employee = activity == null ? null : activity.getEmployeeNumber();
+        LocalDate date = activity == null ? null : LocalDate.ofInstant(activity.getOccurredAt().toInstant(), clock.getZone());
+        boolean rejected = order.getStatus() == SalesOrderStatus.REJECTED;
+        boolean canceled = order.getStatus() == SalesOrderStatus.CANCELED;
+
         return new SalesOrderResponse(
                 order.getSoNumber(),
                 order.getStatus().name(),
@@ -568,7 +598,11 @@ public class SalesOrderService {
                 order.getNote(),
                 order.getRejectReasonCode() == null ? null : order.getRejectReasonCode().name(),
                 order.getRejectMemo(),
+                rejected ? employee : null,
+                rejected ? date : null,
                 order.getCancelReason(),
+                canceled ? employee : null,
+                canceled ? date : null,
                 order.getReceivedBy(),
                 order.getReceivedAt(),
                 order.getReceivingWarehouseCode(),

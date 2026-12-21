@@ -1,6 +1,6 @@
 package com.allright.serversales.dashboard.client;
 
-import com.allright.serversales.dashboard.dto.DashboardChartsResponse.DailyMovement;
+import com.allright.serversales.dashboard.dto.response.DashboardChartsResponse.DailyMovement;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

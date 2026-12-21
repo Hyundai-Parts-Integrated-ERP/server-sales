@@ -6,7 +6,7 @@ import com.allright.serversales.salesorder.domain.SalesOrderStatus;
 import com.allright.serversales.salesorder.dto.SalesOrderKpiCount;
 import com.allright.serversales.salesorder.dto.SalesOrderReceivedSummary;
 import com.allright.serversales.salesorder.dto.SalesOrderStatusCount;
-import com.allright.serversales.salesorder.dto.SalesOrderSummaryResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderSummaryResponse;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

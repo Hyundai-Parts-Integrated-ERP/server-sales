@@ -1,4 +1,4 @@
-package com.allright.serversales.salesorder.dto;
+package com.allright.serversales.salesorder.dto.request;
 
 import com.allright.serversales.salesorder.domain.DiscrepancyReason;
 import com.fasterxml.jackson.annotation.JsonAlias;

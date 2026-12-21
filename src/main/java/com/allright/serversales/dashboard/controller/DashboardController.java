@@ -1,11 +1,11 @@
 package com.allright.serversales.dashboard.controller;
 
 import com.allright.serversales.dashboard.controller.docs.DashboardControllerDocs;
-import com.allright.serversales.dashboard.dto.BranchDashboardResponse;
-import com.allright.serversales.dashboard.dto.DashboardChartsResponse;
-import com.allright.serversales.dashboard.dto.DashboardSummaryResponse;
+import com.allright.serversales.dashboard.dto.response.BranchDashboardResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardChartsResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardSummaryResponse;
 import com.allright.serversales.dashboard.dto.DashboardTodoType;
-import com.allright.serversales.dashboard.dto.DashboardTodosResponse;
+import com.allright.serversales.dashboard.dto.response.DashboardTodosResponse;
 import com.allright.serversales.dashboard.service.DashboardService;
 import com.allright.serversales.global.auth.AuthHeaders;
 import com.allright.serversales.global.auth.Tenancy;

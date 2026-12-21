@@ -7,7 +7,16 @@ import com.allright.serversales.global.response.PageResponse;
 import com.allright.serversales.salesorder.controller.docs.SalesOrderControllerDocs;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
 import com.allright.serversales.salesorder.domain.SalesOrderStatus;
-import com.allright.serversales.salesorder.dto.*;
+import com.allright.serversales.salesorder.dto.SalesOrderSearchCondition;
+import com.allright.serversales.salesorder.dto.SalesOrderSort;
+import com.allright.serversales.salesorder.dto.request.SalesOrderCancelRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderReceiveRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderRejectRequest;
+import com.allright.serversales.salesorder.dto.response.SalesOrderAvailabilityResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderKpiResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderSummaryResponse;
 import com.allright.serversales.salesorder.service.SalesOrderService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -85,10 +94,11 @@ public class SalesOrderController implements SalesOrderControllerDocs {
     public SalesOrderResponse reject(
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
             @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
+            @RequestHeader(AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
             @PathVariable String soNumber,
             @RequestBody SalesOrderRejectRequest request) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
-        return salesOrderService.reject(tenancy, soNumber, request);
+        return salesOrderService.reject(tenancy, employeeNumber, soNumber, request);
     }
 
     @Override

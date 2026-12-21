@@ -7,8 +7,9 @@ import com.allright.serversales.salesorder.client.ItemInfo;
 import com.allright.serversales.salesorder.client.WarehouseClient;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
-import com.allright.serversales.salesorder.dto.SalesOrderCreateRequest;
-import com.allright.serversales.salesorder.dto.SalesOrderResponse;
+import com.allright.serversales.salesorder.dto.response.SalesOrderActivityResponse;
+import com.allright.serversales.salesorder.dto.request.SalesOrderCreateRequest;
+import com.allright.serversales.salesorder.dto.response.SalesOrderResponse;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.nio.charset.StandardCharsets;
@@ -53,6 +55,12 @@ class SalesOrderCreationIdempotencyTest {
     private SalesOrderRepository repository;
 
     @Autowired
+    private SalesOrderActivityService activityService;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
     private Clock clock;
 
     @MockitoBean
@@ -76,8 +84,36 @@ class SalesOrderCreationIdempotencyTest {
     void deleteFixtures() {
         for (Tenancy branch : List.of(BRANCH_A, BRANCH_B)) {
             repository.findByToWarehouseCodeAndIdempotencyKey(branch.code(), key)
-                    .ifPresent(order -> repository.deleteById(order.getId()));
+                    .ifPresent(order -> {
+                        jdbcTemplate.update("DELETE FROM sales_order_activities WHERE order_number = ?",
+                                order.getSoNumber());
+                        repository.deleteById(order.getId());
+                    });
         }
+    }
+
+    @Test
+    @DisplayName("발주 요청을 성공하면 최초 요청자의 활동을 기록하고 동일 요청 재시도는 이력을 추가하지 않는다")
+    void create_successAndReplay_recordsOneRequestedActivity() {
+        String requester = "ACT-" + UUID.randomUUID().toString().substring(0, 8);
+        String retrier = "ACT-" + UUID.randomUUID().toString().substring(0, 8);
+        var request = request(desiredDate, SalesOrderPriority.NORMAL);
+        var before = clock.instant().minusMillis(1);
+
+        var created = service.create(BRANCH_A, requester, key, request);
+        var replayed = service.create(BRANCH_A, retrier, key, request);
+        var after = clock.instant().plusMillis(1);
+
+        assertThat(replayed.soNumber()).isEqualTo(created.soNumber());
+        assertThat(activityService.getRecentActivities(requester)).singleElement().satisfies(activity -> {
+            assertThat(activity.orderType()).isEqualTo("SO");
+            assertThat(activity.orderNumber()).isEqualTo(created.soNumber());
+            assertThat(activity.action()).isEqualTo("REQUESTED");
+            assertThat(activity.occurredAt().toInstant()).isBetween(before, after);
+        });
+        assertThat(activityService.getRecentActivities(retrier))
+                .extracting(SalesOrderActivityResponse::orderNumber)
+                .doesNotContain(created.soNumber());
     }
 
     @Test

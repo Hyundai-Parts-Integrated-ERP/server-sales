@@ -7,8 +7,9 @@ import com.allright.serversales.salesorder.client.StockClient;
 import com.allright.serversales.salesorder.domain.RejectReason;
 import com.allright.serversales.salesorder.domain.SalesOrder;
 import com.allright.serversales.salesorder.domain.SalesOrderPriority;
-import com.allright.serversales.salesorder.dto.SalesOrderCancelRequest;
-import com.allright.serversales.salesorder.dto.SalesOrderRejectRequest;
+import com.allright.serversales.salesorder.domain.SalesOrderStatus;
+import com.allright.serversales.salesorder.dto.request.SalesOrderCancelRequest;
+import com.allright.serversales.salesorder.dto.request.SalesOrderRejectRequest;
 import com.allright.serversales.salesorder.event.SalesOrderApprovedEvent;
 import com.allright.serversales.salesorder.exception.SalesOrderErrorCode;
 import com.allright.serversales.salesorder.repository.SalesOrderRepository;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -26,6 +28,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -60,6 +63,9 @@ class SalesOrderApprovalRecoveryTest {
     @Autowired
     private Clock clock;
 
+    @Autowired
+    private JdbcClient jdbcClient;
+
     @MockitoBean
     private StockClient stockClient;
 
@@ -84,6 +90,9 @@ class SalesOrderApprovalRecoveryTest {
     @AfterEach
     void deleteFixture() {
         if (order != null && order.getId() != null) {
+            jdbcClient.sql("DELETE FROM sales_order_activities WHERE order_number = :orderNumber")
+                    .param("orderNumber", order.getSoNumber())
+                    .update();
             salesOrderRepository.deleteById(order.getId());
         }
     }
@@ -107,6 +116,7 @@ class SalesOrderApprovalRecoveryTest {
         assertThat(response.lines()).hasSize(1);
         assertThat(events.stream(SalesOrderApprovedEvent.class).map(SalesOrderApprovedEvent::approvedBy))
                 .containsExactly(FIRST_EMPLOYEE);
+        assertThat(approvedActivityEmployees()).containsExactly(FIRST_EMPLOYEE);
     }
 
     @Test
@@ -121,6 +131,7 @@ class SalesOrderApprovalRecoveryTest {
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.CONCURRENT_MODIFICATION));
         assertThat(salesOrderRepository.findBySoNumber(soNumber).orElseThrow().isRequested()).isTrue();
+        assertThat(approvedActivityEmployees()).isEmpty();
         assertApprovalInProgressBlocksStatusChanges();
 
         var response = salesOrderService.approve(HQ, FINISHING_EMPLOYEE, soNumber);
@@ -130,6 +141,10 @@ class SalesOrderApprovalRecoveryTest {
         verify(stockClient, never()).reserve(any(), eq(FINISHING_EMPLOYEE));
         assertThat(events.stream(SalesOrderApprovedEvent.class).map(SalesOrderApprovedEvent::approvedBy))
                 .containsExactly(FINISHING_EMPLOYEE);
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, soNumber))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
+        assertThat(approvedActivityEmployees()).containsExactly(FINISHING_EMPLOYEE);
     }
 
     @Test
@@ -162,6 +177,31 @@ class SalesOrderApprovalRecoveryTest {
         assertThat(salesOrderService.cancel(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber,
                 new SalesOrderCancelRequest("발주 취소")).status()).isEqualTo("CANCELED");
         verify(stockClient, never()).release(any(), anyString());
+        assertThat(approvedActivityEmployees()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("승인 발주의 예약 해제 실패는 이력을 남기지 않고 재시도 성공 시 취소자 이력을 한 건 저장한다")
+    void cancel_approvedOrder_recordsActivityOnlyAfterReservationReleaseSucceeds() {
+        String soNumber = order.getSoNumber();
+        order.approve(FIRST_EMPLOYEE, LocalDate.now(clock));
+        salesOrderRepository.saveAndFlush(order);
+        var request = new SalesOrderCancelRequest("예약 해제 재시도");
+        doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
+                .doNothing().when(stockClient).release(any(SalesOrder.class), eq(FINISHING_EMPLOYEE));
+
+        assertThatThrownBy(() -> salesOrderService.cancel(HQ, FINISHING_EMPLOYEE, "HQ_MANAGER", soNumber, request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+        assertThat(salesOrderRepository.findBySoNumber(soNumber).orElseThrow().getStatus())
+                .isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(activityEmployees(SalesOrderStatus.CANCELED)).isEmpty();
+
+        var response = salesOrderService.cancel(HQ, FINISHING_EMPLOYEE, "HQ_MANAGER", soNumber, request);
+        assertThat(response.status()).isEqualTo("CANCELED");
+        assertThat(salesOrderRepository.findBySoNumber(soNumber).orElseThrow().getStatus())
+                .isEqualTo(SalesOrderStatus.CANCELED);
+        assertThat(activityEmployees(SalesOrderStatus.CANCELED)).containsExactly(FINISHING_EMPLOYEE);
     }
 
     @Test
@@ -205,10 +245,26 @@ class SalesOrderApprovalRecoveryTest {
                 new SalesOrderCancelRequest("발주 취소")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.STOCK_COMMAND_BUSY));
-        assertThatThrownBy(() -> salesOrderService.reject(HQ, soNumber,
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, FIRST_EMPLOYEE, soNumber,
                 new SalesOrderRejectRequest(RejectReason.OTHER, "발주 거절")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.STOCK_COMMAND_BUSY));
+    }
+
+    private List<String> approvedActivityEmployees() {
+        return activityEmployees(SalesOrderStatus.APPROVED);
+    }
+
+    private List<String> activityEmployees(SalesOrderStatus action) {
+        return jdbcClient.sql("""
+                SELECT employee_number
+                FROM sales_order_activities
+                WHERE order_number = :orderNumber AND action = :action
+                """)
+                .param("orderNumber", order.getSoNumber())
+                .param("action", action.name())
+                .query(String.class)
+                .list();
     }
 
     private void assertNoSalesTransaction() {

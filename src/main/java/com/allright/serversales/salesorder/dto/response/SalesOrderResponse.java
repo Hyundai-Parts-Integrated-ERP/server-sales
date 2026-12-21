@@ -1,4 +1,4 @@
-package com.allright.serversales.salesorder.dto;
+package com.allright.serversales.salesorder.dto.response;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -50,8 +50,20 @@ public record SalesOrderResponse(
         @Schema(description = "거절 메모. 없으면 null", example = "본사 재고 없음", nullable = true)
         String rejectMemo,
 
+        @Schema(description = "거절자 사원번호. 거절 이력이 없으면 null임", example = "HQ002", nullable = true)
+        String rejectedBy,
+
+        @Schema(description = "거절일. Asia/Seoul 날짜 기준이며 거절 이력이 없으면 null임", example = "2026-12-09", nullable = true)
+        LocalDate rejectedAt,
+
         @Schema(description = "취소 사유. 취소되지 않았거나 지점이 사유 없이 취소했으면 null", example = "중복 작성", nullable = true)
         String cancelReason,
+
+        @Schema(description = "취소자 사원번호. 취소 이력이 없으면 null임", example = "BR003", nullable = true)
+        String canceledBy,
+
+        @Schema(description = "취소일. Asia/Seoul 날짜 기준이며 취소 이력이 없으면 null임", example = "2026-12-09", nullable = true)
+        LocalDate canceledAt,
 
         @Schema(description = "도착 확인자 사원번호. 도착 확인 전이나 이 기능 추가 전 확인된 발주는 null임", example = "BR003", nullable = true)
         String receivedBy,
