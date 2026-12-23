@@ -373,6 +373,51 @@ class SalesOrderControllerTest {
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "approve, HQ_STAFF", "reject, HQ_STAFF", "cancel, HQ_STAFF",
+            "approve, BRANCH_MANAGER", "reject, BRANCH_MANAGER", "cancel, BRANCH_MANAGER",
+            "approve,", "reject,", "cancel,"
+    })
+    @DisplayName("본사 역할이 허용되지 않거나 누락되면 발주 조회와 재고 처리 전에 403을 응답한다")
+    void hqOrderAction_forbidden(String action, String role) throws Exception {
+        var request = post(URL + "/{action}", "SO-2026-0012", action)
+                .header(AuthHeaders.TENANCY_TYPE, "HQ")
+                .header(AuthHeaders.TENANCY_CODE, "HQ")
+                .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002");
+        if (role != null) {
+            request.header(AuthHeaders.ROLE, role);
+        }
+        if ("reject".equals(action)) {
+            request.contentType(MediaType.APPLICATION_JSON).content("{\"reasonCode\":\"OUT_OF_STOCK\"}");
+        } else if ("cancel".equals(action)) {
+            request.contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"중복 발주\"}");
+        }
+
+        mockMvc.perform(request)
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        verifyNoInteractions(approvalTransactions, salesOrderRepository, stockClient, salesOrderActivityService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ADMIN", "HQ_MANAGER"})
+    @DisplayName("본사 관리자와 본사 매니저는 사유를 입력해 발주를 취소할 수 있다")
+    void cancel_hq_ok(String role) throws Exception {
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header(AuthHeaders.TENANCY_TYPE, "HQ")
+                        .header(AuthHeaders.TENANCY_CODE, "HQ")
+                        .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")
+                        .header(AuthHeaders.ROLE, role)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"중복 발주\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELED"));
+    }
+
     @Test
     @DisplayName("지점이 본인 발주를 취소하면 200과 CANCELED, 취소 사유를 응답한다")
     void cancel_ok() throws Exception {
