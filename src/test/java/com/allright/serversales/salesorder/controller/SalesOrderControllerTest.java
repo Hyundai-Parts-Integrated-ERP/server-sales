@@ -279,9 +279,10 @@ class SalesOrderControllerTest {
                 .andExpect(jsonPath("$.rejectedCount").value(5));
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"ADMIN", "HQ_MANAGER"})
     @DisplayName("본사가 승인하면 200과 APPROVED를 응답한다")
-    void approve_ok() throws Exception {
+    void approve_ok(String role) throws Exception {
         SalesOrder order = orderTo("WH-BR-001");
         when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
                 .thenReturn(new SalesOrderApprovalTransactions.Attempt(order, "HQ002", true));
@@ -292,6 +293,7 @@ class SalesOrderControllerTest {
                 });
 
         mockMvc.perform(post(URL + "/approve", "SO-2026-0012")
+                        .header(AuthHeaders.ROLE, role)
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
                         .header("X-Employee-Number", "HQ002"))
@@ -300,9 +302,10 @@ class SalesOrderControllerTest {
                 .andExpect(jsonPath("$.approvedBy").value("HQ002"));
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"ADMIN", "HQ_MANAGER"})
     @DisplayName("본사가 거절하면 인증된 처리자로 이력을 남기고 거절 사유를 응답한다")
-    void reject_ok() throws Exception {
+    void reject_ok(String role) throws Exception {
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
@@ -311,6 +314,7 @@ class SalesOrderControllerTest {
                         OffsetDateTime.parse("2026-12-09T15:00:00Z")));
 
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header(AuthHeaders.ROLE, role)
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
                         .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")
@@ -338,6 +342,7 @@ class SalesOrderControllerTest {
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
         var request = post(URL + "/reject", "SO-2026-0012")
+                .header(AuthHeaders.ROLE, "HQ_MANAGER")
                 .header(AuthHeaders.TENANCY_TYPE, "HQ")
                 .header(AuthHeaders.TENANCY_CODE, "HQ")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -358,6 +363,7 @@ class SalesOrderControllerTest {
     @DisplayName("거절 사유 코드가 없으면 400 VALIDATION_ERROR를 응답한다")
     void reject_withoutReasonCode_badRequest() throws Exception {
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header(AuthHeaders.ROLE, "HQ_MANAGER")
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
                         .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")

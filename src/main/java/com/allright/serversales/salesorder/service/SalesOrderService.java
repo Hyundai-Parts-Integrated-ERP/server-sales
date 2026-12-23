@@ -190,11 +190,16 @@ public class SalesOrderService {
         return false;
     }
 
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public SalesOrderResponse approve(Tenancy tenancy, String employeeNumber, String soNumber) {
-        if (!tenancy.isHq()) {
+    private static void requireHqManagerOrAdmin(Tenancy tenancy, String role) {
+        boolean allowedRole = "ADMIN".equals(role) || "HQ_MANAGER".equals(role);
+        if (!tenancy.isHq() || !allowedRole) {
             throw new BusinessException(CommonErrorCode.FORBIDDEN);
         }
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public SalesOrderResponse approve(Tenancy tenancy, String employeeNumber, String role, String soNumber) {
+        requireHqManagerOrAdmin(tenancy, role);
 
         var attempt = approvalTransactions.begin(soNumber, employeeNumber);
         if (!stockClient.isReservationCommitted(soNumber)) {
@@ -213,12 +218,9 @@ public class SalesOrderService {
     }
 
     @Transactional
-    public SalesOrderResponse reject(Tenancy tenancy, String employeeNumber,
+    public SalesOrderResponse reject(Tenancy tenancy, String employeeNumber, String role,
                                      String soNumber, SalesOrderRejectRequest request) {
-        // 거절은 본사 업무
-        if (!tenancy.isHq()) {
-            throw new BusinessException(CommonErrorCode.FORBIDDEN);
-        }
+        requireHqManagerOrAdmin(tenancy, role);
 
         SalesOrder order = salesOrderRepository.findBySoNumberForUpdate(soNumber)
                 .orElseThrow(() -> new BusinessException(SalesOrderErrorCode.SALES_ORDER_NOT_FOUND));
@@ -249,6 +251,10 @@ public class SalesOrderService {
     @Transactional
     public SalesOrderResponse cancel(Tenancy tenancy, String employeeNumber, String role, String soNumber,
                                      SalesOrderCancelRequest request) {
+        if (tenancy.isHq()) {
+            requireHqManagerOrAdmin(tenancy, role);
+        }
+
         SalesOrder order = salesOrderRepository.findBySoNumberForUpdate(soNumber)
                 // 지점은 자기 지점 발주만 볼 수 있으므로 범위 밖은 404 반환
                 .filter(found -> tenancy.canAccess(found.getToWarehouseCode()))

@@ -578,7 +578,7 @@ class SalesOrderServiceTest {
                     return order;
                 });
 
-        SalesOrderResponse response = salesOrderService.approve(HQ, "HQ002", "SO-2026-0012");
+        SalesOrderResponse response = salesOrderService.approve(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012");
 
         verify(stockClient).reserve(order, "HQ002");
         assertThat(response.status()).isEqualTo("APPROVED");
@@ -595,7 +595,7 @@ class SalesOrderServiceTest {
         doThrow(new BusinessException(SalesOrderErrorCode.INSUFFICIENT_STOCK))
                 .when(stockClient).reserve(order, "HQ002");
 
-        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "SO-2026-0012"))
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(SalesOrderErrorCode.INSUFFICIENT_STOCK));
 
@@ -608,7 +608,7 @@ class SalesOrderServiceTest {
     @Test
     @DisplayName("지점은 발주를 승인할 수 없다")
     void approve_branch_forbidden() {
-        assertThatThrownBy(() -> salesOrderService.approve(BRANCH, EMPLOYEE_NUMBER, "SO-2026-0012"))
+        assertThatThrownBy(() -> salesOrderService.approve(BRANCH, EMPLOYEE_NUMBER, "HQ_MANAGER", "SO-2026-0012"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.FORBIDDEN));
 
@@ -621,7 +621,7 @@ class SalesOrderServiceTest {
         when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
                 .thenThrow(new BusinessException(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
 
-        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "SO-2026-0012"))
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
 
@@ -634,7 +634,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        SalesOrderResponse response = salesOrderService.reject(HQ, "HQ002", "SO-2026-0012",
+        SalesOrderResponse response = salesOrderService.reject(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, "본사 재고 없음"));
 
         assertThat(response.status()).isEqualTo("REJECTED");
@@ -649,7 +649,7 @@ class SalesOrderServiceTest {
         SalesOrder order = requestedOrder();
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.reject(HQ, "HQ002", "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OTHER, " ")))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.VALIDATION_ERROR));
@@ -664,7 +664,7 @@ class SalesOrderServiceTest {
         order.approve("HQ001", LocalDate.of(2026, 12, 8));
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012")).thenReturn(Optional.of(order));
 
-        assertThatThrownBy(() -> salesOrderService.reject(HQ, "HQ002", "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, "HQ002", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, null)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
@@ -676,7 +676,7 @@ class SalesOrderServiceTest {
     @Test
     @DisplayName("지점은 발주를 거절할 수 없다")
     void reject_branch_forbidden() {
-        assertThatThrownBy(() -> salesOrderService.reject(BRANCH, "BR001", "SO-2026-0012",
+        assertThatThrownBy(() -> salesOrderService.reject(BRANCH, "BR001", "HQ_MANAGER", "SO-2026-0012",
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, null)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode())
                         .isEqualTo(CommonErrorCode.FORBIDDEN));
