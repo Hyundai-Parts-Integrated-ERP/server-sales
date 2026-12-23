@@ -80,7 +80,7 @@ class SalesOrderActivityQueryTest {
     @DisplayName("본사 거절 직후와 지점 상세 재조회에서 거절자와 거절일이 일치한다")
     void reject_matchesReloadedDetail() {
         String number = saveOrder();
-        var response = service.reject(new Tenancy("HQ", "HQ"), "HQ002", number,
+        var response = service.reject(new Tenancy("HQ", "HQ"), "HQ002", "HQ_MANAGER", number,
                 new SalesOrderRejectRequest(RejectReason.OUT_OF_STOCK, "재고 부족"));
         entityManager.flush();
         entityManager.clear();

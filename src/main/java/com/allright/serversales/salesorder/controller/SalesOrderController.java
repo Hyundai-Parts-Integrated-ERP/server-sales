@@ -84,9 +84,10 @@ public class SalesOrderController implements SalesOrderControllerDocs {
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
             @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
             @RequestHeader(value = AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @RequestHeader(value = AuthHeaders.ROLE, required = false) String role,
             @PathVariable String soNumber) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
-        return salesOrderService.approve(tenancy, employeeNumber, soNumber);
+        return salesOrderService.approve(tenancy, employeeNumber, role, soNumber);
     }
 
     @Override
@@ -95,10 +96,11 @@ public class SalesOrderController implements SalesOrderControllerDocs {
             @RequestHeader(value = AuthHeaders.TENANCY_TYPE, required = false) String tenancyType,
             @RequestHeader(value = AuthHeaders.TENANCY_CODE, required = false) String tenancyCode,
             @RequestHeader(AuthHeaders.EMPLOYEE_NUMBER) String employeeNumber,
+            @RequestHeader(value = AuthHeaders.ROLE, required = false) String role,
             @PathVariable String soNumber,
             @RequestBody SalesOrderRejectRequest request) {
         Tenancy tenancy = Tenancy.of(tenancyType, tenancyCode);
-        return salesOrderService.reject(tenancy, employeeNumber, soNumber, request);
+        return salesOrderService.reject(tenancy, employeeNumber, role, soNumber, request);
     }
 
     @Override

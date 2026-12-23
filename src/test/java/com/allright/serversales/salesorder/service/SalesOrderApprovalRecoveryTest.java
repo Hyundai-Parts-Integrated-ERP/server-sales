@@ -111,7 +111,7 @@ class SalesOrderApprovalRecoveryTest {
             return null;
         }).when(stockClient).reserve(any(SalesOrder.class), eq(FIRST_EMPLOYEE));
 
-        var response = salesOrderService.approve(HQ, FIRST_EMPLOYEE, order.getSoNumber());
+        var response = salesOrderService.approve(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", order.getSoNumber());
         assertThat(response.status()).isEqualTo("APPROVED");
         assertThat(response.lines()).hasSize(1);
         assertThat(events.stream(SalesOrderApprovedEvent.class).map(SalesOrderApprovedEvent::approvedBy))
@@ -127,21 +127,21 @@ class SalesOrderApprovalRecoveryTest {
         doThrow(new BusinessException(CommonErrorCode.CONCURRENT_MODIFICATION))
                 .when(approvalTransactions).complete(eq(soNumber), eq(FIRST_EMPLOYEE), any(), anyString());
 
-        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, soNumber))
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.CONCURRENT_MODIFICATION));
         assertThat(salesOrderRepository.findBySoNumber(soNumber).orElseThrow().isRequested()).isTrue();
         assertThat(approvedActivityEmployees()).isEmpty();
         assertApprovalInProgressBlocksStatusChanges();
 
-        var response = salesOrderService.approve(HQ, FINISHING_EMPLOYEE, soNumber);
+        var response = salesOrderService.approve(HQ, FINISHING_EMPLOYEE, "HQ_MANAGER", soNumber);
         assertThat(response.status()).isEqualTo("APPROVED");
         assertThat(response.approvedBy()).isEqualTo(FINISHING_EMPLOYEE);
         verify(stockClient).reserve(any(), eq(FIRST_EMPLOYEE));
         verify(stockClient, never()).reserve(any(), eq(FINISHING_EMPLOYEE));
         assertThat(events.stream(SalesOrderApprovedEvent.class).map(SalesOrderApprovedEvent::approvedBy))
                 .containsExactly(FINISHING_EMPLOYEE);
-        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, soNumber))
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.INVALID_STATUS_TRANSITION));
         assertThat(approvedActivityEmployees()).containsExactly(FINISHING_EMPLOYEE);
@@ -154,12 +154,12 @@ class SalesOrderApprovalRecoveryTest {
         doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
                 .doNothing().when(stockClient).reserve(any(), eq(FIRST_EMPLOYEE));
 
-        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, soNumber))
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.UPSTREAM_UNAVAILABLE));
         assertApprovalInProgressBlocksStatusChanges();
 
-        var response = salesOrderService.approve(HQ, FINISHING_EMPLOYEE, soNumber);
+        var response = salesOrderService.approve(HQ, FINISHING_EMPLOYEE, "HQ_MANAGER", soNumber);
         assertThat(response.approvedBy()).isEqualTo(FINISHING_EMPLOYEE);
         verify(stockClient, times(2)).reserve(any(), eq(FIRST_EMPLOYEE));
     }
@@ -171,7 +171,7 @@ class SalesOrderApprovalRecoveryTest {
         doThrow(new BusinessException(SalesOrderErrorCode.INSUFFICIENT_STOCK))
                 .when(stockClient).reserve(any(), eq(FIRST_EMPLOYEE));
 
-        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, soNumber))
+        assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.INSUFFICIENT_STOCK));
         assertThat(salesOrderService.cancel(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber,
@@ -223,12 +223,12 @@ class SalesOrderApprovalRecoveryTest {
 
         try (var executor = Executors.newFixedThreadPool(2)) {
             var first = executor.submit(() -> {
-                assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, soNumber))
+                assertThatThrownBy(() -> salesOrderService.approve(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber))
                         .isInstanceOfSatisfying(BusinessException.class,
                                 e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.INSUFFICIENT_STOCK));
             });
             assertThat(firstStarted.await(5, TimeUnit.SECONDS)).isTrue();
-            var retry = executor.submit(() -> salesOrderService.approve(HQ, FINISHING_EMPLOYEE, soNumber));
+            var retry = executor.submit(() -> salesOrderService.approve(HQ, FINISHING_EMPLOYEE, "HQ_MANAGER", soNumber));
             try {
                 first.get(5, TimeUnit.SECONDS);
                 assertApprovalInProgressBlocksStatusChanges();
@@ -245,7 +245,7 @@ class SalesOrderApprovalRecoveryTest {
                 new SalesOrderCancelRequest("발주 취소")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.STOCK_COMMAND_BUSY));
-        assertThatThrownBy(() -> salesOrderService.reject(HQ, FIRST_EMPLOYEE, soNumber,
+        assertThatThrownBy(() -> salesOrderService.reject(HQ, FIRST_EMPLOYEE, "HQ_MANAGER", soNumber,
                 new SalesOrderRejectRequest(RejectReason.OTHER, "발주 거절")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SalesOrderErrorCode.STOCK_COMMAND_BUSY));

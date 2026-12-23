@@ -279,9 +279,10 @@ class SalesOrderControllerTest {
                 .andExpect(jsonPath("$.rejectedCount").value(5));
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"ADMIN", "HQ_MANAGER"})
     @DisplayName("본사가 승인하면 200과 APPROVED를 응답한다")
-    void approve_ok() throws Exception {
+    void approve_ok(String role) throws Exception {
         SalesOrder order = orderTo("WH-BR-001");
         when(approvalTransactions.begin("SO-2026-0012", "HQ002"))
                 .thenReturn(new SalesOrderApprovalTransactions.Attempt(order, "HQ002", true));
@@ -292,6 +293,7 @@ class SalesOrderControllerTest {
                 });
 
         mockMvc.perform(post(URL + "/approve", "SO-2026-0012")
+                        .header(AuthHeaders.ROLE, role)
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
                         .header("X-Employee-Number", "HQ002"))
@@ -300,9 +302,10 @@ class SalesOrderControllerTest {
                 .andExpect(jsonPath("$.approvedBy").value("HQ002"));
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"ADMIN", "HQ_MANAGER"})
     @DisplayName("본사가 거절하면 인증된 처리자로 이력을 남기고 거절 사유를 응답한다")
-    void reject_ok() throws Exception {
+    void reject_ok(String role) throws Exception {
         when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
@@ -311,6 +314,7 @@ class SalesOrderControllerTest {
                         OffsetDateTime.parse("2026-12-09T15:00:00Z")));
 
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header(AuthHeaders.ROLE, role)
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
                         .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")
@@ -338,6 +342,7 @@ class SalesOrderControllerTest {
                 .thenReturn(Optional.of(orderTo("WH-BR-001")));
 
         var request = post(URL + "/reject", "SO-2026-0012")
+                .header(AuthHeaders.ROLE, "HQ_MANAGER")
                 .header(AuthHeaders.TENANCY_TYPE, "HQ")
                 .header(AuthHeaders.TENANCY_CODE, "HQ")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -358,6 +363,7 @@ class SalesOrderControllerTest {
     @DisplayName("거절 사유 코드가 없으면 400 VALIDATION_ERROR를 응답한다")
     void reject_withoutReasonCode_badRequest() throws Exception {
         mockMvc.perform(post(URL + "/reject", "SO-2026-0012")
+                        .header(AuthHeaders.ROLE, "HQ_MANAGER")
                         .header("X-Tenancy-Type", "HQ")
                         .header("X-Tenancy-Code", "HQ")
                         .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")
@@ -365,6 +371,51 @@ class SalesOrderControllerTest {
                         .content("{}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "approve, HQ_STAFF", "reject, HQ_STAFF", "cancel, HQ_STAFF",
+            "approve, BRANCH_MANAGER", "reject, BRANCH_MANAGER", "cancel, BRANCH_MANAGER",
+            "approve,", "reject,", "cancel,"
+    })
+    @DisplayName("본사 역할이 허용되지 않거나 누락되면 발주 조회와 재고 처리 전에 403을 응답한다")
+    void hqOrderAction_forbidden(String action, String role) throws Exception {
+        var request = post(URL + "/{action}", "SO-2026-0012", action)
+                .header(AuthHeaders.TENANCY_TYPE, "HQ")
+                .header(AuthHeaders.TENANCY_CODE, "HQ")
+                .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002");
+        if (role != null) {
+            request.header(AuthHeaders.ROLE, role);
+        }
+        if ("reject".equals(action)) {
+            request.contentType(MediaType.APPLICATION_JSON).content("{\"reasonCode\":\"OUT_OF_STOCK\"}");
+        } else if ("cancel".equals(action)) {
+            request.contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"중복 발주\"}");
+        }
+
+        mockMvc.perform(request)
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        verifyNoInteractions(approvalTransactions, salesOrderRepository, stockClient, salesOrderActivityService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ADMIN", "HQ_MANAGER"})
+    @DisplayName("본사 관리자와 본사 매니저는 사유를 입력해 발주를 취소할 수 있다")
+    void cancel_hq_ok(String role) throws Exception {
+        when(salesOrderRepository.findBySoNumberForUpdate("SO-2026-0012"))
+                .thenReturn(Optional.of(orderTo("WH-BR-001")));
+
+        mockMvc.perform(post(URL + "/cancel", "SO-2026-0012")
+                        .header(AuthHeaders.TENANCY_TYPE, "HQ")
+                        .header(AuthHeaders.TENANCY_CODE, "HQ")
+                        .header(AuthHeaders.EMPLOYEE_NUMBER, "HQ002")
+                        .header(AuthHeaders.ROLE, role)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"중복 발주\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELED"));
     }
 
     @Test

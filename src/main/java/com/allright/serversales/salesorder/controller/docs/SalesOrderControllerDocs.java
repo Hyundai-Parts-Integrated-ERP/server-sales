@@ -566,6 +566,8 @@ public interface SalesOrderControllerDocs {
             @NotBlank @Size(max = 30)
             String employeeNumber,
 
+            String role,
+
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber);
 
@@ -675,6 +677,8 @@ public interface SalesOrderControllerDocs {
                     example = "HQ002")
             @NotBlank @Size(max = 30)
             String employeeNumber,
+
+            String role,
 
             @Parameter(description = "SO 번호", example = "SO-2026-0012")
             String soNumber,
